@@ -174,6 +174,7 @@ fn source_title(source: &Source) -> String {
     match source {
         Source::Project { title, .. } | Source::SavedFilter { title, .. } => title.clone(),
         Source::Filter(filter) | Source::Search(filter) => filter.clone(),
+        Source::Favorites => source.title(),
     }
 }
 
@@ -337,6 +338,7 @@ mod tests {
             task_rgb: None,
             project_id: 1,
             task_done: done,
+            task_favorite: false,
             is_set: true,
         }
     }

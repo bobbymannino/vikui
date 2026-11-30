@@ -1004,6 +1004,7 @@ mod tests {
             task_rgb: None,
             project_id: 1,
             task_done: false,
+            task_favorite: false,
             is_set: true,
         }
     }
@@ -1570,6 +1571,7 @@ mod tests {
                     task_id: 3,
                     task_due: Some(hours(-2)),
                     task_done: true,
+                    task_favorite: false,
                     ..reminder(hours(-3), "Paid")
                 },
             ];

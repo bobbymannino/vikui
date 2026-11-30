@@ -529,6 +529,7 @@ mod tests {
             task_rgb: None,
             project_id: 1,
             task_done: done,
+            task_favorite: false,
             is_set: true,
         }
     }
