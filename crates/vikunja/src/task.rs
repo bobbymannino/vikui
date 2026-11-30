@@ -94,6 +94,9 @@ pub struct Task {
     pub identifier: String,
     #[serde(default)]
     pub done: bool,
+    /// Starred by the signed-in user; each user has their own favourites.
+    #[serde(default)]
+    pub is_favorite: bool,
     #[serde(default, deserialize_with = "optional_time")]
     pub due_date: Option<Timestamp>,
     #[serde(default, deserialize_with = "optional_time")]
@@ -311,6 +314,7 @@ mod tests {
     fn null_reminders_and_labels_mean_none() {
         let task: Task =
             serde_json::from_str(r#"{"id":1,"title":"x","reminders":null,"labels":null}"#).unwrap();
+        assert!(!task.is_favorite);
         assert_eq!(task.reminders, []);
         assert_eq!(task.labels, []);
         assert_eq!(task.repeat(), None);
@@ -319,8 +323,9 @@ mod tests {
     #[test]
     fn deserializes_labels_and_repeats() {
         let json = r#"{"id":1,"title":"x","repeat_after":604800,"repeat_mode":0,
-            "labels":[{"id":2,"title":"Bills","hex_color":"ff0000"}]}"#;
+            "is_favorite":true,"labels":[{"id":2,"title":"Bills","hex_color":"ff0000"}]}"#;
         let task: Task = serde_json::from_str(json).unwrap();
+        assert!(task.is_favorite);
         assert_eq!(
             task.labels,
             [Label {

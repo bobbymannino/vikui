@@ -16,6 +16,8 @@ pub struct NewTask {
     pub priority: i64,
     pub repeat: Option<Repeat>,
     pub reminders: Vec<RelativeReminder>,
+    /// Star the task for the signed-in user.
+    pub is_favorite: bool,
     /// Labels to attach once the task exists.
     pub label_ids: Vec<i64>,
 }
@@ -41,6 +43,7 @@ impl NewTask {
             "repeat_after": repeat_after,
             "repeat_mode": repeat_mode,
             "reminders": reminders,
+            "is_favorite": self.is_favorite,
         });
         if let (Some(due), Some(fields)) = (self.due_date, body.as_object_mut()) {
             fields.insert("due_date".to_owned(), Value::String(due.to_string()));
@@ -78,6 +81,7 @@ mod tests {
                 period_secs: 0,
                 to: RelativeTo::Due,
             }],
+            is_favorite: true,
             label_ids: vec![3],
         };
         assert_eq!(
@@ -90,6 +94,7 @@ mod tests {
                 "repeat_after": 604_800,
                 "repeat_mode": 0,
                 "reminders": [{"relative_to": "due_date", "relative_period": 0}],
+                "is_favorite": true,
             })
         );
     }

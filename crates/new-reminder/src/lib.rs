@@ -177,6 +177,7 @@ impl Draft {
             priority: self.priority.map_or(0, Priority::level),
             repeat: self.repeat.repeat(),
             reminders,
+            is_favorite: false,
             label_ids: self.label_ids.clone(),
         };
         Ok((project_id, task))
@@ -223,6 +224,7 @@ impl Edit {
                 Change::Set(edited.repeat.repeat())
             },
             project_id: (Some(project_id) != old.project_id).then_some(project_id),
+            is_favorite: None,
             add_label_ids: edited
                 .label_ids
                 .iter()

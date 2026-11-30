@@ -375,7 +375,24 @@ impl Client {
     pub fn set_task_done(&self, token: &Token, task_id: i64, done: bool) -> Result<Task, Error> {
         let path = format!("tasks/{task_id}");
         let mut task: serde_json::Value = self.get_json(token, &path)?;
-        set_done(&mut task, done);
+        set_field(&mut task, "done", done);
+        self.post_json(token, &path, &task)
+    }
+
+    /// Star a task for the signed-in user (or unstar it) and return it as the server
+    /// saved it.
+    ///
+    /// Vikunja's update replaces every field, so this reads the whole task, changes only
+    /// `is_favorite`, and sends the rest back unchanged.
+    pub fn set_task_favorite(
+        &self,
+        token: &Token,
+        task_id: i64,
+        is_favorite: bool,
+    ) -> Result<Task, Error> {
+        let path = format!("tasks/{task_id}");
+        let mut task: serde_json::Value = self.get_json(token, &path)?;
+        set_field(&mut task, "is_favorite", is_favorite);
         self.post_json(token, &path, &task)
     }
 
@@ -503,10 +520,10 @@ struct UserSettings {
     default_project_id: i64,
 }
 
-/// Set `done` on a task's JSON, leaving every other field as the server sent it.
-fn set_done(task: &mut serde_json::Value, done: bool) {
+/// Set the flag `name` on a task's JSON, leaving every other field as the server sent it.
+fn set_field(task: &mut serde_json::Value, name: &str, value: bool) {
     if let Some(fields) = task.as_object_mut() {
-        fields.insert("done".to_owned(), serde_json::Value::Bool(done));
+        fields.insert(name.to_owned(), serde_json::Value::Bool(value));
     }
 }
 
@@ -568,17 +585,18 @@ mod tests {
     }
 
     #[test]
-    fn set_done_keeps_other_fields() {
+    fn set_field_keeps_other_fields() {
         let mut task = serde_json::json!({
             "id": 7, "title": "Pay rent", "done": false, "description": "<p>x</p>",
             "labels": [{"id": 1}], "repeat_after": 86400
         });
-        set_done(&mut task, true);
+        set_field(&mut task, "done", true);
+        set_field(&mut task, "is_favorite", true);
         assert_eq!(
             task,
             serde_json::json!({
                 "id": 7, "title": "Pay rent", "done": true, "description": "<p>x</p>",
-                "labels": [{"id": 1}], "repeat_after": 86400
+                "labels": [{"id": 1}], "repeat_after": 86400, "is_favorite": true
             })
         );
     }
