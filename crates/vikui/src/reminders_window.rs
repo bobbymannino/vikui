@@ -7,7 +7,8 @@
 //! panel, the list or a task window saves it here. Tasks open in windows of their own
 //! through [`task_window`].
 //!
-//! A favourites window reloads when a task is starred or unstarred elsewhere.
+//! The favourites window ([`open_favorites`]) lists every starred task; it reloads when
+//! a task is starred or unstarred elsewhere.
 //!
 //! Double-clicking a reminder does what the preferences say (opening its task by default).
 
@@ -145,6 +146,20 @@ pub fn show_search(cx: &mut App) {
                 .ok();
         }
     });
+}
+
+/// Open the favourites window, or bring it to the front. Does nothing while signed out.
+pub fn open_favorites(cx: &mut App) {
+    let Some(signed_in) = crate::app_session::get(cx) else {
+        return;
+    };
+    let expire = signed_in.on_session_expired;
+    open(
+        &Source::Favorites,
+        signed_in.session,
+        move |cx| expire(cx),
+        cx,
+    );
 }
 
 /// Reload the open favourites window, except `except` (the window that just saved,
@@ -742,6 +757,25 @@ mod tests {
         let (windows, sources) = state(cx);
         assert_eq!(windows.len(), 2);
         assert_eq!(sources, [project(2, "Work"), project(1, "Home")]);
+    }
+
+    #[gpui_kit::test]
+    fn opens_one_favorites_window_beside_the_projects(cx: &mut TestAppContext) {
+        let session = session();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            reminders_ui::init(cx);
+            open(&project(1, "Home"), Arc::clone(&session), |_| {}, cx);
+            open(&Source::Favorites, Arc::clone(&session), |_| {}, cx);
+            open(&Source::Favorites, Arc::clone(&session), |_| {}, cx);
+        });
+        let (windows, sources) = state(cx);
+        assert_eq!(
+            windows.len(),
+            2,
+            "reopening the favorites reuses its window"
+        );
+        assert_eq!(sources, [project(1, "Home"), Source::Favorites]);
     }
 
     #[gpui_kit::test]

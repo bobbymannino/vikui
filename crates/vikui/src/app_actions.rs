@@ -1,7 +1,7 @@
 //! App-wide actions and their key bindings: quitting, closing and arranging windows,
 //! refreshing whatever the focused window shows, adding a reminder, searching every
-//! project, opening the projects, labels or settings window or editing projects or saved filters, and filing a bug report or
-//! feature request.
+//! project, opening the projects, favorites, labels or settings window or editing projects
+//! or saved filters, and filing a bug report or feature request.
 //!
 //! These bindings have no context, so a view's own binding for the same keys wins.
 
@@ -22,6 +22,7 @@ gpui_kit::actions!(
         CheckForUpdates,
         NewReminder,
         OpenProjects,
+        OpenFavorites,
         OpenLabels,
         EditProjects,
         EditSavedFilters,
@@ -78,6 +79,7 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &CheckForUpdates, cx| crate::settings_window::check_for_updates(cx));
     cx.on_action(|_: &NewReminder, cx| crate::new_reminder_window::open(cx));
     cx.on_action(|_: &OpenProjects, cx| crate::open_projects(cx));
+    cx.on_action(|_: &OpenFavorites, cx| crate::reminders_window::open_favorites(cx));
     cx.on_action(|_: &OpenLabels, cx| crate::labels_window::open(cx));
     cx.on_action(|_: &EditProjects, cx| crate::project_editor_window::open(cx));
     cx.on_action(|_: &EditSavedFilters, cx| crate::filter_editor_window::open(cx));
