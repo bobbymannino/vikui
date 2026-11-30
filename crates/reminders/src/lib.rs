@@ -33,6 +33,8 @@ pub struct Reminder {
     pub task_rgb: Option<u32>,
     pub project_id: i64,
     pub task_done: bool,
+    /// The signed-in user starred the task.
+    pub task_favorite: bool,
     /// `false` for a task listed without any reminder set on it.
     pub is_set: bool,
 }
@@ -284,6 +286,7 @@ pub fn from_tasks(tasks: &[Task]) -> Vec<Reminder> {
                 task_rgb: task.rgb(),
                 project_id: task.project_id,
                 task_done: task.done,
+                task_favorite: task.is_favorite,
                 is_set,
             };
             let set: Vec<Reminder> = task
@@ -528,6 +531,8 @@ pub enum Source {
     /// Tasks in every project matching the text and `*label` terms (see
     /// [`SearchTerms`]); a blank search lists nothing.
     Search(String),
+    /// Every task the signed-in user starred, in any project.
+    Favorites,
 }
 
 impl Source {
@@ -540,6 +545,7 @@ impl Source {
             Self::Filter(filter) => format!("Reminders – filter “{filter}”"),
             Self::Search(_) if self.is_blank_search() => "Search all tasks".to_owned(),
             Self::Search(text) => format!("Search – “{text}”"),
+            Self::Favorites => "Favorites".to_owned(),
         }
     }
 
@@ -565,6 +571,11 @@ impl Source {
                     let mut tasks = client.tasks(token, &query)?;
                     tasks.retain(|task| has_wanted_labels(&terms, task));
                     return Ok(tasks);
+                }
+                // Vikunja's filters can't ask for favourites, but every task it lists
+                // says whether it is one.
+                Self::Favorites => {
+                    return Ok(only_favorites(client.tasks(token, &TaskQuery::default())?));
                 }
                 _ => TaskQuery::default(),
             },
@@ -594,7 +605,7 @@ impl Source {
                     .collect();
                 Some(TaskQuery::projects(&ids))
             }
-            Self::SavedFilter { .. } => None,
+            Self::SavedFilter { .. } | Self::Favorites => None,
             Self::Filter(filter) => Some(TaskQuery::filter(filter.clone())),
             Self::Search(text) => {
                 let terms = SearchTerms::parse(text);
@@ -633,6 +644,12 @@ fn label_search(terms: &SearchTerms, labels: &[Label]) -> Option<TaskQuery> {
         search: Some(terms.text.clone()).filter(|text| !text.is_empty()),
         ..TaskQuery::default()
     })
+}
+
+/// The starred tasks among `tasks`.
+fn only_favorites(mut tasks: Vec<Task>) -> Vec<Task> {
+    tasks.retain(|task| task.is_favorite);
+    tasks
 }
 
 /// Whether `task` has a label starting with each one `terms` asks for (the server's
@@ -1040,6 +1057,26 @@ mod tests {
         };
         assert_eq!(saved.title(), "Reminders – This week");
         assert_eq!(saved.direct_query(), None);
+        assert_eq!(Source::Favorites.title(), "Favorites");
+        assert_eq!(Source::Favorites.direct_query(), None);
+        assert!(!Source::Favorites.is_blank_search());
+    }
+
+    #[test]
+    fn favorites_keep_only_starred_tasks() {
+        let task = |id, is_favorite| Task {
+            id,
+            is_favorite,
+            ..Task::default()
+        };
+        let kept: Vec<i64> = only_favorites(vec![task(1, true), task(2, false), task(3, true)])
+            .iter()
+            .map(|task| task.id)
+            .collect();
+        assert_eq!(kept, [1, 3]);
+        let reminders = from_tasks(&[task(1, true), task(2, false)]);
+        let starred: Vec<bool> = reminders.iter().map(|r| r.task_favorite).collect();
+        assert_eq!(starred, [true, false]);
     }
 
     #[test]

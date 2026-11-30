@@ -103,10 +103,13 @@ pub struct Draft {
     pub repeat: RepeatChoice,
     pub label_ids: Vec<i64>,
     pub project_id: Option<i64>,
+    /// In the signed-in user's favourites.
+    pub favorite: bool,
 }
 
 impl Draft {
-    /// The defaults: due now, low priority, not repeating, in `project_id` (the
+    /// The defaults: due now, low priority, not repeating, not a favourite, in
+    /// `project_id` (the
     /// server's default project, see [`Options::default_project_id`]).
     #[must_use]
     pub fn new(now: DateTime, project_id: Option<i64>) -> Self {
@@ -118,6 +121,7 @@ impl Draft {
             repeat: RepeatChoice::Never,
             label_ids: Vec::new(),
             project_id,
+            favorite: false,
         }
     }
 
@@ -139,6 +143,7 @@ impl Draft {
             repeat: RepeatChoice::from_repeat(task.repeat()),
             label_ids: task.labels.iter().map(|label| label.id).collect(),
             project_id: Some(task.project_id),
+            favorite: task.is_favorite,
         }
     }
 
@@ -177,6 +182,7 @@ impl Draft {
             priority: self.priority.map_or(0, Priority::level),
             repeat: self.repeat.repeat(),
             reminders,
+            is_favorite: self.favorite,
             label_ids: self.label_ids.clone(),
         };
         Ok((project_id, task))
@@ -223,6 +229,7 @@ impl Edit {
                 Change::Set(edited.repeat.repeat())
             },
             project_id: (Some(project_id) != old.project_id).then_some(project_id),
+            is_favorite: (edited.favorite != old.favorite).then_some(edited.favorite),
             add_label_ids: edited
                 .label_ids
                 .iter()
@@ -395,6 +402,7 @@ mod tests {
         assert_eq!(draft.priority, Some(Priority::Low));
         assert_eq!(draft.repeat, RepeatChoice::Never);
         assert_eq!(draft.project_id, Some(4));
+        assert!(!draft.favorite);
     }
 
     #[test]
@@ -405,6 +413,7 @@ mod tests {
             priority: Some(Priority::High),
             repeat: RepeatChoice::Weekly,
             label_ids: vec![3, 5],
+            favorite: true,
             ..Draft::new(at("2026-12-01T09:00"), Some(4))
         };
         let (project, task) = draft.to_task(&TimeZone::UTC).unwrap();
@@ -431,6 +440,7 @@ mod tests {
             }]
         );
         assert_eq!(task.label_ids, [3, 5]);
+        assert!(task.is_favorite);
     }
 
     #[test]
@@ -572,6 +582,12 @@ mod tests {
         assert_eq!(draft.repeat.label(), "Every 3 days");
         assert_eq!(draft.label_ids, [3, 5]);
         assert_eq!(draft.project_id, Some(1));
+        assert!(!draft.favorite);
+        let starred = Task {
+            is_favorite: true,
+            ..saved_task()
+        };
+        assert!(Draft::from_task(&starred, &TimeZone::UTC).favorite);
 
         let unset = Draft::from_task(&Task::default(), &TimeZone::UTC);
         assert_eq!((unset.due, unset.priority), (None, None));
@@ -596,6 +612,7 @@ mod tests {
             repeat: RepeatChoice::Never,
             label_ids: vec![5, 8],
             project_id: Some(2),
+            favorite: true,
             ..edit.original.clone()
         };
         let update = edit.update(&edited, &TimeZone::UTC).unwrap();
@@ -608,6 +625,7 @@ mod tests {
         assert_eq!(update.priority, Some(4));
         assert_eq!(update.repeat, Change::Set(None));
         assert_eq!(update.project_id, Some(2));
+        assert_eq!(update.is_favorite, Some(true));
         assert_eq!(
             (update.add_label_ids, update.remove_label_ids),
             (vec![8], vec![3])

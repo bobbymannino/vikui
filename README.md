@@ -123,6 +123,13 @@ Create labels and change their name or colour in the labels window: choose **Ope
 Labels Window** from the **Window** menu. Vikunja lets only a label's creator change it,
 so a label shared with you through a task can't be saved.
 
+Star the tasks you care about most: right-click a reminder and choose **Add to
+favorites**, press `S` with it selected, click the star in its details, or turn on
+**Favorite** while editing it. Favourite tasks show a star after their title in the
+reminders table and the details panel, and Vikunja's web app lists them in its
+Favorites. Choose **Open Favorites Window** from the **Window** menu to see them all,
+from every project.
+
 Search by label as well as text: `*label` (as in Vikunja's quick add) finds tasks with a
 label starting with that name, and `*"two words"` one with a space in it. `rent *bills`
 finds tasks matching "rent" labelled Bills; several labels must all be on the task. This
@@ -161,6 +168,7 @@ Vikui must be able to write to the folder it is installed in. On macOS, move
 | `Mod+E`           | Edit the selected task or project        |
 | `Escape`          | Close reminder details                   |
 | `T` / `Mod+D`     | Mark the selected task done or not done  |
+| `S`               | Star or unstar the selected task         |
 | `Mod+,`           | Open settings                            |
 | `Mod+W`           | Close window                             |
 | `Mod+Q`           | Quit                                     |

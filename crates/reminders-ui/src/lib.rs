@@ -31,6 +31,10 @@
 //! Pressing T (as in Vikunja's web app), or picking "Mark as done" from a row's context
 //! menu, reports [`RemindersEvent::SetDone`] for that row's task; the caller saves it
 //! and answers with [`RemindersView::set_task_done`].
+//!
+//! Likewise S (as in Vikunja's web app), or "Add to favorites" in the context menu,
+//! reports [`RemindersEvent::SetFavorite`]; the caller answers with
+//! [`RemindersView::set_task_favorite`]. Favourite tasks have a star after their title.
 
 mod label_tag;
 mod reminders_table;
@@ -66,6 +70,7 @@ gpui_kit::actions!(
     [
         ToggleDetails,
         ToggleDone,
+        ToggleFavorite,
         Refresh,
         FocusSearch,
         OpenTask,
@@ -85,6 +90,7 @@ pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("enter", ToggleDetails, Some(LIST_CONTEXT)),
         KeyBinding::new("t", ToggleDone, Some(LIST_CONTEXT)),
+        KeyBinding::new("s", ToggleFavorite, Some(LIST_CONTEXT)),
     ]);
     // `KeyBinding::new` only accepts explicit modifiers; `load` resolves `secondary-`
     // to Cmd on macOS and Ctrl elsewhere.
@@ -128,6 +134,8 @@ pub enum RemindersEvent {
     Refresh,
     /// The user asked to mark the selected row's task done (or not done).
     SetDone { task_id: i64, done: bool },
+    /// The user asked to add the selected row's task to their favourites (or remove it).
+    SetFavorite { task_id: i64, favorite: bool },
     /// The user asked to open this reminder's task in a window of its own.
     OpenTask(Reminder),
     /// The user asked to open this task's page in the web browser.
@@ -233,6 +241,7 @@ impl RemindersView {
                         RowCommand::OpenInBrowser => this.open_in_browser(row_ix, cx),
                         RowCommand::Edit => this.edit_task(row_ix, cx),
                         RowCommand::ToggleDone => this.toggle_done(row_ix, cx),
+                        RowCommand::ToggleFavorite => this.toggle_favorite(row_ix, cx),
                     })
                     .ok();
                 }));
@@ -505,6 +514,25 @@ impl RemindersView {
         }
     }
 
+    /// Add every reminder of `task_id` to the favourites or remove them, keeping the
+    /// list's order, selection and details panel. This ends its save, see
+    /// [`Self::set_task_pending`].
+    pub fn set_task_favorite(&mut self, task_id: i64, favorite: bool, cx: &mut Context<Self>) {
+        self.set_task_pending(task_id, false, cx);
+        let mut changed = false;
+        for reminder in self
+            .reminders
+            .iter_mut()
+            .filter(|reminder| reminder.task_id == task_id && reminder.task_favorite != favorite)
+        {
+            reminder.task_favorite = favorite;
+            changed = true;
+        }
+        if changed {
+            self.refresh_rows(cx);
+        }
+    }
+
     fn refresh_rows(&mut self, cx: &mut Context<Self>) {
         let now = Timestamp::now();
         let mut rows = ReminderRow::from_reminders(&self.reminders, now, &TimeZone::system());
@@ -697,6 +725,25 @@ impl RemindersView {
         }
     }
 
+    fn toggle_favorite(&mut self, row_ix: usize, cx: &mut Context<Self>) {
+        if let Some(reminder) = self
+            .order_of(row_ix, cx)
+            .and_then(|order| self.reminders.get(order))
+            .filter(|reminder| !self.pending.contains(&reminder.task_id))
+        {
+            cx.emit(RemindersEvent::SetFavorite {
+                task_id: reminder.task_id,
+                favorite: !reminder.task_favorite,
+            });
+        }
+    }
+
+    fn on_toggle_favorite(&mut self, _: &ToggleFavorite, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(row_ix) = self.table.read(cx).selected_row() {
+            self.toggle_favorite(row_ix, cx);
+        }
+    }
+
     /// Show why the reminders could not be loaded.
     pub fn set_error(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.loading = false;
@@ -753,6 +800,7 @@ impl Render for RemindersView {
             .key_context(CONTEXT)
             .on_action(cx.listener(Self::on_toggle_details))
             .on_action(cx.listener(Self::on_toggle_done))
+            .on_action(cx.listener(Self::on_toggle_favorite))
             .on_action(cx.listener(Self::on_refresh))
             .on_action(cx.listener(Self::on_focus_search))
             .on_action(cx.listener(Self::on_open_task))
@@ -1004,6 +1052,7 @@ mod tests {
             task_rgb: None,
             project_id: 1,
             task_done: false,
+            task_favorite: false,
             is_set: true,
         }
     }
@@ -1328,6 +1377,63 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn s_stars_the_selected_task_and_names_it_a_favorite(cx: &mut TestAppContext) {
+        let soon = Timestamp::now() + jiff::SignedDuration::from_hours(24);
+        let (handle, view) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            init(cx);
+            let reminders = vec![reminder(soon, "Pay rent")];
+            open(options(), "Reminders – Home", Some(reminders), cx).unwrap()
+        });
+        let events = Rc::new(RefCell::new(Vec::new()));
+        cx.update(|cx| {
+            let events = Rc::clone(&events);
+            cx.subscribe(&view, move |_, event: &RemindersEvent, _| {
+                events.borrow_mut().push(event.clone());
+            })
+            .detach();
+        });
+        let key = |cx: &mut TestAppContext, key: &str| {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.key_down(key, false, cx);
+                window.key_up(key, cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        let has_label = |cx: &mut TestAppContext, label: &str| {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find_by_label(label).is_some()
+            })
+            .unwrap()
+        };
+        assert!(has_label(cx, "Pay rent"));
+        assert!(!has_label(cx, "Pay rent, favorite"));
+
+        key(cx, "down");
+        key(cx, "s");
+        cx.update(|cx| view.update(cx, |view, cx| view.set_task_favorite(1, true, cx)));
+        // The star isn't shown by the icon alone.
+        assert!(has_label(cx, "Pay rent, favorite"));
+        key(cx, "s");
+        assert_eq!(
+            *events.borrow(),
+            [
+                RemindersEvent::SetFavorite {
+                    task_id: 1,
+                    favorite: true
+                },
+                RemindersEvent::SetFavorite {
+                    task_id: 1,
+                    favorite: false
+                },
+            ]
+        );
+    }
+
+    #[gpui_kit::test]
     fn mod_d_toggles_the_selected_task_from_the_search_field(cx: &mut TestAppContext) {
         let soon = Timestamp::now() + jiff::SignedDuration::from_hours(24);
         let (handle, view) = cx.update(|cx| {
@@ -1570,6 +1676,7 @@ mod tests {
                     task_id: 3,
                     task_due: Some(hours(-2)),
                     task_done: true,
+                    task_favorite: false,
                     ..reminder(hours(-3), "Paid")
                 },
             ];
@@ -1949,6 +2056,11 @@ mod tests {
                 RemindersEvent::SetDone { task_id, done } => {
                     events.borrow_mut().push(format!("done {task_id} {done}"));
                 }
+                RemindersEvent::SetFavorite { task_id, favorite } => {
+                    events
+                        .borrow_mut()
+                        .push(format!("favorite {task_id} {favorite}"));
+                }
                 _ => {}
             })
             .detach();
@@ -1968,15 +2080,22 @@ mod tests {
             .unwrap();
             cx.run_until_parked();
         };
-        // The menu's items, by index: Edit…, the done toggle, a separator, then the two
-        // open items.
+        // The menu's items, by index: Edit…, the done and favourite toggles, a
+        // separator, then the two open items.
         pick(cx, "Edit…", 0);
         pick(cx, "Mark as done", 1);
-        pick(cx, "Open in new window", 3);
-        pick(cx, "Open in browser", 4);
+        pick(cx, "Add to favorites", 2);
+        pick(cx, "Open in new window", 4);
+        pick(cx, "Open in browser", 5);
         assert_eq!(
             *events.borrow(),
-            ["edit 2", "done 2 true", "window 2", "browser 2"]
+            [
+                "edit 2",
+                "done 2 true",
+                "favorite 2 true",
+                "window 2",
+                "browser 2"
+            ]
         );
 
         // Once saved, the item offers to undo it.
@@ -1985,6 +2104,12 @@ mod tests {
         assert_eq!(
             events.borrow().last().map(String::as_str),
             Some("done 2 false")
+        );
+        cx.update(|cx| view.update(cx, |view, cx| view.set_task_favorite(2, true, cx)));
+        pick(cx, "Remove from favorites", 2);
+        assert_eq!(
+            events.borrow().last().map(String::as_str),
+            Some("favorite 2 false")
         );
         events.borrow_mut().clear();
 

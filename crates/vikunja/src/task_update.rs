@@ -27,6 +27,8 @@ pub struct TaskUpdate {
     pub repeat: Change<Option<Repeat>>,
     /// Moves the task to another project.
     pub project_id: Option<i64>,
+    /// Stars the task for the signed-in user, or unstars it.
+    pub is_favorite: Option<bool>,
     pub add_label_ids: Vec<i64>,
     pub remove_label_ids: Vec<i64>,
 }
@@ -78,6 +80,9 @@ impl TaskUpdate {
         if let Some(project_id) = self.project_id {
             set("project_id", project_id.into());
         }
+        if let Some(is_favorite) = self.is_favorite {
+            set("is_favorite", is_favorite.into());
+        }
         // Labels are changed through their own endpoints; don't send a stale list.
         fields.remove("labels");
     }
@@ -124,10 +129,12 @@ mod tests {
                 from_done: true,
             })),
             project_id: Some(2),
+            is_favorite: Some(true),
             ..TaskUpdate::default()
         }
         .apply(&mut body);
         assert_eq!(body["title"], "Pay the rent");
+        assert_eq!(body["is_favorite"], true);
         assert_eq!(body["priority"], 4);
         assert_eq!(
             (body["repeat_after"].clone(), body["repeat_mode"].clone()),

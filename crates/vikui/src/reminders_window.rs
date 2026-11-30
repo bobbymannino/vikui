@@ -3,8 +3,12 @@
 //! again brings that window to the front), and a new search reuses the search window.
 //!
 //! The window's details side panel is a [`ReminderDetailsView`], filled from the tasks
-//! loaded for the list. Marking a task done from the panel, the list or a task window
-//! saves it here. Tasks open in windows of their own through [`task_window`].
+//! loaded for the list. Marking a task done, or adding it to the favourites, from the
+//! panel, the list or a task window saves it here. Tasks open in windows of their own
+//! through [`task_window`].
+//!
+//! The favourites window ([`open_favorites`]) lists every starred task; it reloads when
+//! a task is starred or unstarred elsewhere.
 //!
 //! Double-clicking a reminder does what the preferences say (opening its task by default).
 
@@ -22,7 +26,7 @@ use reminders::Source;
 use reminders_ui::{RemindersEvent, RemindersView};
 use vikunja::{Client, Task};
 
-use crate::task_window::{self, SetDone};
+use crate::task_window::{self, SaveTask, TaskChange};
 
 /// What one window has loaded, shared by its list and details panel.
 type Tasks = Rc<RefCell<Loaded>>;
@@ -142,6 +146,36 @@ pub fn show_search(cx: &mut App) {
                 .ok();
         }
     });
+}
+
+/// Open the favourites window, or bring it to the front. Does nothing while signed out.
+pub fn open_favorites(cx: &mut App) {
+    let Some(signed_in) = crate::app_session::get(cx) else {
+        return;
+    };
+    let expire = signed_in.on_session_expired;
+    open(
+        &Source::Favorites,
+        signed_in.session,
+        move |cx| expire(cx),
+        cx,
+    );
+}
+
+/// Reload the open favourites window, except `except` (the window that just saved,
+/// which already shows the change), so it lists tasks starred or unstarred elsewhere.
+fn reload_favorites(except: &WeakEntity<RemindersView>, cx: &mut App) {
+    let loads: Vec<Rc<Loader>> = cx
+        .try_global::<RemindersWindow>()
+        .into_iter()
+        .flat_map(|open| &open.browse)
+        .filter(|opened| opened.source() == Source::Favorites && opened.view != *except)
+        .filter(|opened| opened.view.upgrade().is_some())
+        .map(|opened| Rc::clone(&opened.load))
+        .collect();
+    for load in loads {
+        load.run(cx);
+    }
 }
 
 /// The open search window and its view.
@@ -448,29 +482,29 @@ fn attach_details_panel(
     // The reminder the panel shows, to refresh it after a save.
     let shown: Rc<RefCell<Option<Reminder>>> = Rc::default();
 
-    // Marking done from the list, the panel or a task window all save the same way.
+    // Changes from the list, the panel or a task window all save the same way.
     let server = session.server();
-    let set_done: SetDone = {
+    let save_task: SaveTask = {
         let targets = SaveTargets {
             view: view.downgrade(),
             details: details.downgrade(),
             tasks: Rc::clone(&tasks),
             shown: Rc::clone(&shown),
         };
-        Rc::new(move |task_id, done, cx| {
-            save_done(
+        Rc::new(move |task_id, change, cx| {
+            save_change(
                 targets.clone(),
                 Arc::clone(&session),
                 Rc::clone(&on_session_expired),
                 task_id,
-                done,
+                change,
                 cx,
             );
         })
     };
     let open_task = {
         let tasks = Rc::clone(&tasks);
-        let set_done = Rc::clone(&set_done);
+        let save_task = Rc::clone(&save_task);
         let server = server.clone();
         move |reminder: &Reminder, cx: &mut App| {
             let loaded = tasks.borrow();
@@ -479,7 +513,7 @@ fn attach_details_panel(
             };
             let info = loaded.details(reminder, task);
             drop(loaded);
-            task_window::open(reminder, &info, server.clone(), Rc::clone(&set_done), cx);
+            task_window::open(reminder, &info, server.clone(), Rc::clone(&save_task), cx);
         }
     };
 
@@ -487,7 +521,7 @@ fn attach_details_panel(
         let details = details.clone();
         let tasks = Rc::clone(&tasks);
         let shown = Rc::clone(&shown);
-        let set_done = Rc::clone(&set_done);
+        let save_task = Rc::clone(&save_task);
         let open_task = open_task.clone();
         let server = server.clone();
         move |_, event, cx| match event {
@@ -502,7 +536,12 @@ fn attach_details_panel(
                 *shown.borrow_mut() = Some(reminder.clone());
                 details.update(cx, |details, cx| details.set_details(&info, cx));
             }
-            RemindersEvent::SetDone { task_id, done } => set_done(*task_id, *done, cx),
+            RemindersEvent::SetDone { task_id, done } => {
+                save_task(*task_id, TaskChange::Done(*done), cx);
+            }
+            RemindersEvent::SetFavorite { task_id, favorite } => {
+                save_task(*task_id, TaskChange::Favorite(*favorite), cx);
+            }
             RemindersEvent::OpenTask(reminder) => open_task(reminder, cx),
             RemindersEvent::OpenInBrowser { task_id } => {
                 task_window::open_in_browser(&server, *task_id, cx);
@@ -528,7 +567,12 @@ fn attach_details_panel(
                 })
                 .ok();
         }
-        ReminderDetailsEvent::SetDone { task_id, done } => set_done(task_id, done, cx),
+        ReminderDetailsEvent::SetDone { task_id, done } => {
+            save_task(task_id, TaskChange::Done(done), cx);
+        }
+        ReminderDetailsEvent::SetFavorite { task_id, favorite } => {
+            save_task(task_id, TaskChange::Favorite(favorite), cx);
+        }
         ReminderDetailsEvent::Edit { task_id } => crate::edit_task_window::open(task_id, cx),
         ReminderDetailsEvent::OpenInBrowser { task_id } => {
             task_window::open_in_browser(&server, task_id, cx);
@@ -555,13 +599,13 @@ struct SaveTargets {
     shown: Rc<RefCell<Option<Reminder>>>,
 }
 
-/// Mark `task_id` done (or not) on the server, then update the list and the panel.
-fn save_done(
+/// Save `change` to `task_id` on the server, then update the list and the panel.
+fn save_change(
     targets: SaveTargets,
     session: Arc<Session>,
     on_session_expired: OnSessionExpired,
     task_id: i64,
-    done: bool,
+    change: TaskChange,
     cx: &mut App,
 ) {
     // The list ignores a second toggle while this runs; the panel and task windows
@@ -575,14 +619,22 @@ fn save_done(
     }
     set_task_pending(task_id, true, cx);
     let save = cx.background_spawn(async move {
-        session.call(|client, token| client.set_task_done(token, task_id, done))
+        session.call(|client, token| match change {
+            TaskChange::Done(done) => client.set_task_done(token, task_id, done),
+            TaskChange::Favorite(favorite) => client.set_task_favorite(token, task_id, favorite),
+        })
     });
     cx.spawn(async move |cx| {
         let result = save.await;
         cx.update(|cx| {
             set_task_pending(task_id, false, cx);
             match result {
-                Ok(task) => targets.saved(task, cx),
+                Ok(task) => {
+                    targets.saved(task, cx);
+                    if matches!(change, TaskChange::Favorite(_)) {
+                        reload_favorites(&targets.view, cx);
+                    }
+                }
                 Err(vikunja::Error::Unauthorized) => on_session_expired(cx),
                 Err(err) => {
                     log::warn!("failed to update task {task_id}: {err:#}");
@@ -603,9 +655,12 @@ fn save_done(
 
 impl SaveTargets {
     fn saved(&self, task: Task, cx: &mut App) {
-        let (id, done) = (task.id, task.done);
+        let (id, done, favorite) = (task.id, task.done, task.is_favorite);
         if let Some(view) = self.view.upgrade() {
-            view.update(cx, |view, cx| view.set_task_done(id, done, cx));
+            view.update(cx, |view, cx| {
+                view.set_task_done(id, done, cx);
+                view.set_task_favorite(id, favorite, cx);
+            });
         }
         let mut shown = self.shown.borrow_mut();
         if let (Some(reminder), Some(details)) = (
@@ -613,6 +668,7 @@ impl SaveTargets {
             self.details.upgrade(),
         ) {
             reminder.task_done = done;
+            reminder.task_favorite = favorite;
             let info = self.tasks.borrow().details(reminder, &task);
             details.update(cx, |details, cx| {
                 if details.task_id() == Some(id) {
@@ -701,6 +757,25 @@ mod tests {
         let (windows, sources) = state(cx);
         assert_eq!(windows.len(), 2);
         assert_eq!(sources, [project(2, "Work"), project(1, "Home")]);
+    }
+
+    #[gpui_kit::test]
+    fn opens_one_favorites_window_beside_the_projects(cx: &mut TestAppContext) {
+        let session = session();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            reminders_ui::init(cx);
+            open(&project(1, "Home"), Arc::clone(&session), |_| {}, cx);
+            open(&Source::Favorites, Arc::clone(&session), |_| {}, cx);
+            open(&Source::Favorites, Arc::clone(&session), |_| {}, cx);
+        });
+        let (windows, sources) = state(cx);
+        assert_eq!(
+            windows.len(),
+            2,
+            "reopening the favorites reuses its window"
+        );
+        assert_eq!(sources, [project(1, "Home"), Source::Favorites]);
     }
 
     #[gpui_kit::test]

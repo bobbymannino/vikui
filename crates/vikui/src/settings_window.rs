@@ -149,7 +149,7 @@ fn tray_choices(saved: &TrayPreferences, cx: &App) -> Vec<TraySourceChoice> {
             let id = match destination.source {
                 Source::Project { id, .. } => TraySourceId::Project(id),
                 Source::SavedFilter { filter_id, .. } => TraySourceId::SavedFilter(filter_id),
-                Source::Filter(_) | Source::Search(_) => return None,
+                Source::Filter(_) | Source::Search(_) | Source::Favorites => return None,
             };
             Some(TraySourceChoice {
                 id,

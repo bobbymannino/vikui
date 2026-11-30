@@ -8,8 +8,8 @@ use gpui_kit::{App, Menu, MenuItem, OsAction};
 
 use crate::app_actions::{
     CheckForUpdates, CloseWindow, EditProjects, EditSavedFilters, Minimize, NewReminder,
-    OpenLabels, OpenProjects, OpenSettings, Quit, Refresh, ReportBug, RequestFeature,
-    SearchAllTasks, Zoom,
+    OpenFavorites, OpenLabels, OpenProjects, OpenSettings, Quit, Refresh, ReportBug,
+    RequestFeature, SearchAllTasks, Zoom,
 };
 #[cfg(target_os = "macos")]
 use crate::app_actions::{Hide, HideOthers, ShowAll};
@@ -66,6 +66,7 @@ fn menus(projects: Vec<MenuItem>, theme: MenuItem) -> Vec<Menu> {
             MenuItem::action("Zoom", Zoom),
             MenuItem::separator(),
             MenuItem::action("Open Projects Window", OpenProjects),
+            MenuItem::action("Open Favorites Window", OpenFavorites),
             MenuItem::action("Open Labels Window", OpenLabels),
         ]),
         Menu::new("Help").items([
@@ -135,6 +136,7 @@ mod tests {
         );
         let menu = |title: &str| menus.iter().find(|menu| menu.name.as_ref() == title);
         assert!(menu("Window").is_some_and(|menu| names(menu).contains(&"Open Projects Window")));
+        assert!(menu("Window").is_some_and(|menu| names(menu).contains(&"Open Favorites Window")));
         assert!(menu("Window").is_some_and(|menu| names(menu).contains(&"Open Labels Window")));
         assert!(menu("Projects").is_some_and(|menu| {
             names(menu).starts_with(&["Edit Projects…", "Edit Saved Filters…"])
