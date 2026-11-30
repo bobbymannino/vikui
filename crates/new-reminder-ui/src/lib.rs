@@ -1,5 +1,5 @@
 //! The new reminder and edit task windows: a form for a task's title, notes, due date,
-//! priority, repeat, labels and project.
+//! priority, repeat, project, labels and whether it is a favourite.
 //!
 //! It never talks to the server. The app fills in the projects and labels with
 //! [`NewReminderView::set_options`] (and, when editing, the task with
@@ -21,6 +21,7 @@ use gpui_kit::component::date_picker::{DatePicker, DatePickerState, DateTime as 
 use gpui_kit::component::form::{field, v_form};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::select::{SearchableVec, Select, SelectState};
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::time_field::TimePrecision;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, h_flex, v_flex,
@@ -89,6 +90,10 @@ const NO_PRIORITY: i64 = 0;
 
 /// The form. Projects and labels stay empty, and submitting disabled, until
 /// [`Self::set_options`] is called (and, when editing, [`Self::set_draft`]).
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "a form field's value and independent loading and saving states"
+)]
 pub struct NewReminderView {
     mode: Mode,
     /// What the repeat select offers, by item id.
@@ -103,6 +108,7 @@ pub struct NewReminderView {
     project: Entity<ChoiceSelect>,
     labels: Vec<LabelChip>,
     selected_labels: BTreeSet<i64>,
+    favorite: bool,
     /// The projects and labels have arrived.
     loaded: bool,
     saving: bool,
@@ -183,6 +189,7 @@ impl NewReminderView {
             project,
             labels: Vec::new(),
             selected_labels: BTreeSet::new(),
+            favorite: defaults.favorite,
             loaded: false,
             saving: false,
             error: None,
@@ -261,6 +268,7 @@ impl NewReminderView {
             });
         }
         self.selected_labels = draft.label_ids.iter().copied().collect();
+        self.favorite = draft.favorite;
         self.has_draft = true;
         cx.notify();
     }
@@ -304,6 +312,7 @@ impl NewReminderView {
             repeat,
             label_ids: self.selected_labels.iter().copied().collect(),
             project_id: self.project.read(cx).selected_value().copied(),
+            favorite: self.favorite,
         }
     }
 
@@ -345,6 +354,13 @@ impl NewReminderView {
 
     fn on_cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
         self.cancel(cx);
+    }
+
+    fn set_favorite(&mut self, favorite: bool, cx: &mut Context<Self>) {
+        if self.favorite != favorite {
+            self.favorite = favorite;
+            cx.notify();
+        }
     }
 
     fn toggle_label(&mut self, label_id: i64, cx: &mut Context<Self>) {
@@ -552,7 +568,20 @@ impl Render for NewReminderView {
                                                 .disabled(!ready),
                                         ),
                                     )
-                                    .child(field().label("Labels").child(labels)),
+                                    .child(field().label("Labels").child(labels))
+                                    .child(
+                                        field().label("Favorite").child(
+                                            Switch::new("new-reminder-favorite")
+                                                .checked(self.favorite)
+                                                .label("Add to favorites")
+                                                .accessibility_label("Add to favorites")
+                                                .on_change(cx.listener(
+                                                    |this, on: &bool, _, cx| {
+                                                        this.set_favorite(*on, cx);
+                                                    },
+                                                )),
+                                        ),
+                                    ),
                             ),
                     ),
             )
@@ -737,7 +766,7 @@ mod tests {
             gpui_kit::init(cx);
             init(cx);
         });
-        // The notes, labels and create button's bounds, and the window's height.
+        // The notes, the last field's (the favourite switch) and create button's bounds, and the window's height.
         let layout = |cx: &mut TestAppContext, height: f32| {
             let (handle, view) = cx.update(|cx| {
                 let bounds =
@@ -753,7 +782,7 @@ mod tests {
                 window.render_frame(cx);
                 (
                     window.find_by_label("Notes").bounds(),
-                    window.find_by_label("Label Errands").bounds(),
+                    window.find_by_label("Add to favorites").bounds(),
                     window.find_by_label("Create reminder").bounds(),
                     window.viewport_size().height,
                 )
@@ -766,18 +795,15 @@ mod tests {
         assert!(short.size.height >= px(NOTES_MIN_HEIGHT - 2.), "{short:?}");
         assert!(create.bottom() <= viewport, "{create:?} in {viewport:?}");
 
-        let (tall, labels, create, viewport) = layout(cx, 1000.);
+        let (tall, last, create, viewport) = layout(cx, 1000.);
         assert!(tall.size.height > short.size.height + px(100.), "{tall:?}");
         // The fields after the notes stay below them, just above the buttons: the notes
         // took the spare room.
-        assert!(labels.top() >= tall.bottom(), "{labels:?} after {tall:?}");
+        assert!(last.top() >= tall.bottom(), "{last:?} after {tall:?}");
+        assert!(last.bottom() <= create.top(), "{last:?} before {create:?}");
         assert!(
-            labels.bottom() <= create.top(),
-            "{labels:?} before {create:?}"
-        );
-        assert!(
-            create.top() - labels.bottom() < px(40.),
-            "{labels:?} far above {create:?}"
+            create.top() - last.bottom() < px(40.),
+            "{last:?} far above {create:?}"
         );
         assert!(create.bottom() <= viewport, "{create:?} in {viewport:?}");
     }
@@ -867,6 +893,7 @@ mod tests {
             repeat: three_days,
             label_ids: vec![5],
             project_id: Some(1),
+            favorite: true,
         };
         let has_label = |cx: &mut TestAppContext, label: &str| {
             cx.update_window(handle, |_, window, cx| {
@@ -895,9 +922,17 @@ mod tests {
         // priority come back as they were.
         assert_eq!(cx.update(|cx| view.read(cx).draft(cx)), task);
 
+        assert!(has_label(cx, "Add to favorites"));
+
         cx.update_window(handle, |_, window, cx| {
             let title = view.read(cx).title.clone();
             title.update(cx, |title, cx| title.set_value("Pay the rent", window, cx));
+            window.render_frame(cx);
+            window.click("new-reminder-favorite", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             window.click("create-reminder", cx);
         })
@@ -909,6 +944,7 @@ mod tests {
         };
         assert_eq!(draft.title, "Pay the rent");
         assert_eq!(draft.repeat, three_days);
+        assert!(!draft.favorite, "the switch took it out of the favourites");
     }
 
     #[test]
