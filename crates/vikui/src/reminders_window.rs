@@ -509,6 +509,7 @@ fn attach_details_panel(
             }
             RemindersEvent::EditTask { task_id } => crate::edit_task_window::open(*task_id, cx),
             RemindersEvent::Refresh
+            | RemindersEvent::SetFavorite { .. }
             | RemindersEvent::NewReminder
             | RemindersEvent::Search(_)
             | RemindersEvent::TableLayoutChanged(_) => {}

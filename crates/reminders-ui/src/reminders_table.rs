@@ -5,11 +5,11 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::IconName;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
+use gpui_kit::component::{Icon, IconName};
 use gpui_kit::{
     App, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Role,
     SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div,
@@ -24,6 +24,10 @@ use crate::label_tag::LabelTag;
 
 /// One row, formatted off the render path.
 #[derive(Clone, Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts about the row's task, each read on its own"
+)]
 pub struct ReminderRow {
     pub task_id: i64,
     pub identifier: SharedString,
@@ -45,6 +49,8 @@ pub struct ReminderRow {
     pub inactive: bool,
     /// Its task is done: the context menu offers to mark it not done.
     pub done: bool,
+    /// Its task is a favourite: a star follows the title.
+    pub favorite: bool,
     /// A real reminder, not a task listed without one.
     pub is_set: bool,
     /// Index into the reminders the rows were made from; stable across sorting.
@@ -71,6 +77,7 @@ impl ReminderRow {
                 search_key: reminders::normalize(&reminder.task_title),
                 inactive: reminder.status(now).is_inactive(),
                 done: reminder.task_done,
+                favorite: reminder.task_favorite,
                 is_set: reminder.is_set,
                 order,
             })
@@ -147,6 +154,7 @@ pub type OnRowClick = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 pub enum RowCommand {
     Edit,
     ToggleDone,
+    ToggleFavorite,
     OpenInWindow,
     OpenInBrowser,
 }
@@ -393,6 +401,12 @@ impl TableDelegate for RemindersTable {
         } else {
             "Mark as done"
         };
+        let (favorite_label, favorite_icon) =
+            if self.rows.get(row_ix).is_some_and(|row| row.favorite) {
+                ("Remove from favorites", IconName::StarOff)
+            } else {
+                ("Add to favorites", IconName::Star)
+            };
         let item = |label: &'static str, icon: Option<IconName>, command: RowCommand| {
             let on_command = Rc::clone(&on_command);
             PopupMenuItem::new(label)
@@ -404,6 +418,11 @@ impl TableDelegate for RemindersTable {
                 done_label,
                 Some(IconName::Check),
                 RowCommand::ToggleDone,
+            ))
+            .item(item(
+                favorite_label,
+                Some(favorite_icon),
+                RowCommand::ToggleFavorite,
             ))
             .separator()
             .item(item(
@@ -464,6 +483,15 @@ impl TableDelegate for RemindersTable {
             }
             .into_any_element()
         });
+        // Decoration only: the cell's name says "favorite", so it isn't shown by the
+        // icon alone.
+        let star = (col == Some(Col::Task) && row.is_some_and(|row| row.favorite)).then(|| {
+            Icon::new(IconName::StarFill)
+                .xsmall()
+                .flex_none()
+                .text_color(cx.theme().warning)
+                .when(inactive, |star| star.opacity(0.5))
+        });
         h_flex()
             .w_full()
             .gap_2()
@@ -472,17 +500,23 @@ impl TableDelegate for RemindersTable {
                 cell.text_color(cx.theme().muted_foreground)
             })
             .children(swatch)
-            .child(div().min_w_0().flex_1().truncate().child(text))
+            .child(div().min_w_0().truncate().child(text))
+            .children(star)
             .into_any_element()
     }
 
     fn cell_label(&self, row_ix: usize, col_ix: usize, _: &App) -> Option<SharedString> {
         let text = self.cell(row_ix, col_ix)?;
-        let saving = self.columns.get(col_ix) == Some(Col::Task) && self.is_pending(row_ix);
-        Some(if saving {
-            format!("{text}, saving").into()
-        } else {
-            text.clone()
+        if self.columns.get(col_ix) != Some(Col::Task) {
+            return Some(text.clone());
+        }
+        let favorite = self.rows.get(row_ix).is_some_and(|row| row.favorite);
+        let saving = self.is_pending(row_ix);
+        Some(match (favorite, saving) {
+            (false, false) => text.clone(),
+            (true, false) => format!("{text}, favorite").into(),
+            (false, true) => format!("{text}, saving").into(),
+            (true, true) => format!("{text}, favorite, saving").into(),
         })
     }
 
