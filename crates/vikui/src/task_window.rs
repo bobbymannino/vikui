@@ -14,8 +14,17 @@ use reminder_details_ui::{ReminderDetailsEvent, ReminderDetailsView};
 use reminders::Reminder;
 use vikunja::{ServerUrl, Task};
 
-/// Saves a task done (or not done): `(task_id, done)`.
-pub type SetDone = Rc<dyn Fn(i64, bool, &mut App)>;
+/// A change to save to a task from its window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaskChange {
+    /// Mark it done, or not done.
+    Done(bool),
+    /// Add it to the favourites, or remove it.
+    Favorite(bool),
+}
+
+/// Saves a change to a task: `(task_id, change)`.
+pub type SaveTask = Rc<dyn Fn(i64, TaskChange, &mut App)>;
 
 struct Opened {
     handle: AnyWindowHandle,
@@ -31,13 +40,13 @@ struct TaskWindows(HashMap<i64, Opened>);
 impl Global for TaskWindows {}
 
 /// Show `details` (of `reminder` and its task) in a window of its own, or bring the
-/// task's window to the front if it is already open. `set_done` saves the task; `server`
-/// hosts its web page.
+/// task's window to the front if it is already open. `save_task` saves changes to the
+/// task; `server` hosts its web page.
 pub fn open(
     reminder: &Reminder,
     details: &ReminderDetails,
     server: ServerUrl,
-    set_done: SetDone,
+    save_task: SaveTask,
     cx: &mut App,
 ) {
     let task_id = reminder.task_id;
@@ -71,12 +80,15 @@ pub fn open(
     };
     crate::app_windows::track(crate::app_windows::WindowKind::Task, handle, cx);
     cx.subscribe(&view, move |_, event, cx| match *event {
-        ReminderDetailsEvent::SetDone { task_id, done } => set_done(task_id, done, cx),
+        ReminderDetailsEvent::SetDone { task_id, done } => {
+            save_task(task_id, TaskChange::Done(done), cx);
+        }
+        ReminderDetailsEvent::SetFavorite { task_id, favorite } => {
+            save_task(task_id, TaskChange::Favorite(favorite), cx);
+        }
         ReminderDetailsEvent::OpenInBrowser { task_id } => open_in_browser(&server, task_id, cx),
         ReminderDetailsEvent::Edit { task_id } => crate::edit_task_window::open(task_id, cx),
-        ReminderDetailsEvent::Close
-        | ReminderDetailsEvent::OpenInWindow { .. }
-        | ReminderDetailsEvent::SetFavorite { .. } => {}
+        ReminderDetailsEvent::Close | ReminderDetailsEvent::OpenInWindow { .. } => {}
     })
     .detach();
     cx.default_global::<TaskWindows>().0.insert(
@@ -137,6 +149,7 @@ pub fn saved(task: &Task, details: impl FnOnce(&Reminder, &Task) -> ReminderDeta
     };
     let reminder = Reminder {
         task_done: task.done,
+        task_favorite: task.is_favorite,
         ..opened.reminder.clone()
     };
     let info = details(&reminder, task);
@@ -185,16 +198,16 @@ mod tests {
     fn opens_one_window_per_task_and_follows_saves(cx: &mut TestAppContext) {
         let reminder = reminders::from_tasks(&[task(false)]).remove(0);
         let saves = Rc::new(RefCell::new(Vec::new()));
-        let set_done: SetDone = {
+        let save_task: SaveTask = {
             let saves = Rc::clone(&saves);
-            Rc::new(move |task_id, done, _| saves.borrow_mut().push((task_id, done)))
+            Rc::new(move |task_id, change, _| saves.borrow_mut().push((task_id, change)))
         };
         cx.update(|cx| {
             gpui_kit::init(cx);
             let info = details(&reminder, &task(false));
             let server = ServerUrl::parse("https://tasks.example.com").unwrap();
-            open(&reminder, &info, server.clone(), Rc::clone(&set_done), cx);
-            open(&reminder, &info, server, Rc::clone(&set_done), cx);
+            open(&reminder, &info, server.clone(), Rc::clone(&save_task), cx);
+            open(&reminder, &info, server, Rc::clone(&save_task), cx);
         });
         let handle = cx.update(|cx| {
             assert_eq!(cx.windows().len(), 1, "opening again reuses the window");
@@ -217,7 +230,16 @@ mod tests {
         })
         .unwrap();
         cx.run_until_parked();
-        assert_eq!(*saves.borrow(), [(7, true)]);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("toggle-task-favorite", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            *saves.borrow(),
+            [(7, TaskChange::Done(true)), (7, TaskChange::Favorite(true))]
+        );
 
         cx.update_window(handle, |_, window, cx| {
             window.click("open-task-in-browser", cx);
@@ -228,9 +250,15 @@ mod tests {
             Some("https://tasks.example.com/tasks/7")
         );
 
-        cx.update(|cx| saved(&task(true), details, cx));
+        let starred = Task {
+            is_favorite: true,
+            ..task(true)
+        };
+        cx.update(|cx| saved(&starred, details, cx));
         assert!(has_label(cx, "Status: Done"));
         assert!(has_label(cx, "Mark as not done"));
+        assert!(has_label(cx, "Favorite"));
+        assert!(has_label(cx, "Remove from favorites"));
 
         cx.update(|cx| failed(7, "Server unavailable", cx));
         assert!(has_label(
