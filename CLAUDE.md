@@ -12,7 +12,7 @@ Vikui: a cross-platform GPUI desktop client for Vikunja (see `README.md`).
 - `crates/overview-ui`: main window shell; hosts a content view passed in by the app and reports searches of every project via events.
 - `crates/projects-ui`: project list; reports opening a project and session expiry via events.
 - `crates/reminders`: turns tasks into a sorted reminder list, no UI.
-- `crates/reminders-ui`: reminders and search window; lists the reminders it is given, never fetches. Clicking a row toggles a details panel supplied by the app.
+- `crates/reminders-ui`: reminders, favorites and search window; lists the reminders it is given, never fetches. Clicking a row toggles a details panel supplied by the app.
 - `crates/new-reminder`: builds a new reminder (a task with a reminder at its due date) and creates it, or diffs an edited task and saves it, no UI.
 - `crates/new-reminder-ui`: new reminder and edit task window; reports the filled-in form via events, never saves it itself.
 - `crates/description`: converts Vikunja's HTML task descriptions to markdown and back, no UI.
