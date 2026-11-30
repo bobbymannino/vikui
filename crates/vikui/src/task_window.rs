@@ -74,7 +74,9 @@ pub fn open(
         ReminderDetailsEvent::SetDone { task_id, done } => set_done(task_id, done, cx),
         ReminderDetailsEvent::OpenInBrowser { task_id } => open_in_browser(&server, task_id, cx),
         ReminderDetailsEvent::Edit { task_id } => crate::edit_task_window::open(task_id, cx),
-        ReminderDetailsEvent::Close | ReminderDetailsEvent::OpenInWindow { .. } => {}
+        ReminderDetailsEvent::Close
+        | ReminderDetailsEvent::OpenInWindow { .. }
+        | ReminderDetailsEvent::SetFavorite { .. } => {}
     })
     .detach();
     cx.default_global::<TaskWindows>().0.insert(

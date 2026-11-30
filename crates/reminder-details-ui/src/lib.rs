@@ -1,15 +1,17 @@
 //! A side panel showing one reminder and its task.
 //!
 //! The view is given [`ReminderDetails`] to show and reports what the user asks for through
-//! [`ReminderDetailsEvent`]: closing the panel or marking the task done. The host decides
-//! where the panel lives and does the saving.
+//! [`ReminderDetailsEvent`]: closing the panel, marking the task done or adding it to the
+//! favourites. The host decides where the panel lives and does the saving.
+//!
+//! A favourite task has a star after its title.
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::text::{MarkdownExtensions, TextView};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex,
 };
 use gpui_kit::{
     App, Context, ElementId, EventEmitter, FontWeight, InteractiveElement as _, IntoElement,
@@ -29,6 +31,10 @@ pub enum ReminderDetailsEvent {
     /// [`ReminderDetailsView::set_details`] with the result or
     /// [`ReminderDetailsView::set_error`].
     SetDone { task_id: i64, done: bool },
+    /// The user asked to add the task to their favourites (or remove it). Save it, then
+    /// call [`ReminderDetailsView::set_details`] with the result or
+    /// [`ReminderDetailsView::set_error`].
+    SetFavorite { task_id: i64, favorite: bool },
     /// The user asked to open the task in a window of its own.
     OpenInWindow { task_id: i64 },
     /// The user asked to open the task's page in the web browser.
@@ -122,11 +128,12 @@ impl Content {
     }
 }
 
-/// The task shown, and whether it is done.
+/// The task shown, whether it is done and whether it is a favourite.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ShownTask {
     id: i64,
     done: bool,
+    favorite: bool,
 }
 
 /// The details panel; empty until [`Self::set_details`] is called.
@@ -136,6 +143,8 @@ pub struct ReminderDetailsView {
     task: Option<ShownTask>,
     /// A done/not-done change is being saved.
     saving: bool,
+    /// A favourite change is being saved.
+    saving_favorite: bool,
     error: Option<SharedString>,
     /// Shown as a window's whole content, not a side panel: no close or open-in-window
     /// buttons (the window has its own close). Open-in-browser shows either way.
@@ -162,15 +171,18 @@ impl ReminderDetailsView {
         let task = Some(ShownTask {
             id: details.reminder.task_id,
             done: details.reminder.task_done,
+            favorite: details.reminder.task_favorite,
         });
         if self.content.as_ref() != Some(&content)
             || self.task != task
             || self.saving
+            || self.saving_favorite
             || self.error.is_some()
         {
             self.content = Some(content);
             self.task = task;
             self.saving = false;
+            self.saving_favorite = false;
             self.error = None;
             cx.notify();
         }
@@ -184,6 +196,7 @@ impl ReminderDetailsView {
     /// Show why saving failed; the task is shown as it was.
     pub fn set_error(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.saving = false;
+        self.saving_favorite = false;
         self.error = Some(message.into());
         cx.notify();
     }
@@ -198,6 +211,19 @@ impl ReminderDetailsView {
         cx.emit(ReminderDetailsEvent::SetDone {
             task_id: task.id,
             done: !task.done,
+        });
+    }
+
+    fn toggle_favorite(&mut self, cx: &mut Context<Self>) {
+        let Some(task) = self.task.filter(|_| !self.saving_favorite) else {
+            return;
+        };
+        self.saving_favorite = true;
+        self.error = None;
+        cx.notify();
+        cx.emit(ReminderDetailsEvent::SetFavorite {
+            task_id: task.id,
+            favorite: !task.favorite,
         });
     }
 }
@@ -275,6 +301,27 @@ impl Render for ReminderDetailsView {
                         }
                     })),
             )
+            .child({
+                let favorite = self.task.is_some_and(|task| task.favorite);
+                let label = if favorite {
+                    "Remove from favorites"
+                } else {
+                    "Add to favorites"
+                };
+                Button::new("toggle-task-favorite")
+                    .icon(if favorite {
+                        IconName::StarFill
+                    } else {
+                        IconName::Star
+                    })
+                    .ghost()
+                    .xsmall()
+                    .accessibility_label(label)
+                    .tooltip(label)
+                    .loading(self.saving_favorite)
+                    .disabled(self.task.is_none() || self.saving_favorite)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_favorite(cx)))
+            })
             .child(
                 Button::new("open-task-in-browser")
                     .icon(IconName::Globe)
@@ -327,14 +374,35 @@ impl Render for ReminderDetailsView {
                         .content
                         .as_ref()
                         .map_or_else(SharedString::default, |c| c.title.clone());
-                    div()
-                        .id("details-title")
-                        .role(Role::Heading)
-                        .aria_label(title.clone())
-                        .text_lg()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(title)
-                        .test_support()
+                    let star = self.task.filter(|task| task.favorite).map(|_| {
+                        // Named, so the star isn't shown by its colour or shape alone.
+                        div()
+                            .id("details-favorite")
+                            .role(Role::Image)
+                            .aria_label("Favorite")
+                            .flex_none()
+                            .child(
+                                Icon::new(IconName::StarFill)
+                                    .small()
+                                    .text_color(theme.warning),
+                            )
+                            .test_support()
+                    });
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            div()
+                                .id("details-title")
+                                .role(Role::Heading)
+                                .aria_label(title.clone())
+                                .min_w_0()
+                                .text_lg()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(title)
+                                .test_support(),
+                        )
+                        .children(star)
                 })
                 .when_some(
                     self.content
@@ -599,6 +667,71 @@ mod tests {
         .unwrap();
         cx.run_until_parked();
         assert!(closed.get());
+    }
+
+    #[gpui_kit::test]
+    fn stars_the_task(cx: &mut TestAppContext) {
+        let (handle, view) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+                cx.new(|cx| {
+                    let mut view = ReminderDetailsView::new();
+                    view.set_details(&details(&task()), cx);
+                    view
+                })
+            })
+            .unwrap()
+        });
+        let requests = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        cx.update(|cx| {
+            let requests = std::rc::Rc::clone(&requests);
+            cx.subscribe(&view, move |_, event, _| requests.borrow_mut().push(*event))
+                .detach();
+        });
+        let click = |cx: &mut TestAppContext| {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.click("toggle-task-favorite", cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        let has_label = |cx: &mut TestAppContext, label: &str| {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find_by_label(label).is_some()
+            })
+            .unwrap()
+        };
+
+        assert!(has_label(cx, "Add to favorites"));
+        assert!(!has_label(cx, "Favorite"));
+        click(cx);
+        // A second click while saving is ignored.
+        click(cx);
+        assert_eq!(
+            *requests.borrow(),
+            [ReminderDetailsEvent::SetFavorite {
+                task_id: 7,
+                favorite: true
+            }]
+        );
+
+        let starred = Task {
+            is_favorite: true,
+            ..task()
+        };
+        cx.update(|cx| view.update(cx, |view, cx| view.set_details(&details(&starred), cx)));
+        assert!(has_label(cx, "Favorite"));
+        assert!(has_label(cx, "Remove from favorites"));
+        click(cx);
+        assert_eq!(
+            requests.borrow().last(),
+            Some(&ReminderDetailsEvent::SetFavorite {
+                task_id: 7,
+                favorite: false
+            })
+        );
     }
 
     #[gpui_kit::test]

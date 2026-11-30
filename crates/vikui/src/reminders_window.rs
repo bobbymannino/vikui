@@ -530,6 +530,7 @@ fn attach_details_panel(
                 .ok();
         }
         ReminderDetailsEvent::SetDone { task_id, done } => set_done(task_id, done, cx),
+        ReminderDetailsEvent::SetFavorite { .. } => {}
         ReminderDetailsEvent::Edit { task_id } => crate::edit_task_window::open(task_id, cx),
         ReminderDetailsEvent::OpenInBrowser { task_id } => {
             task_window::open_in_browser(&server, task_id, cx);
