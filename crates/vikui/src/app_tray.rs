@@ -195,6 +195,7 @@ fn run(command: Command, cx: &mut App) {
             }
         }
         Command::OpenApp => crate::open_projects(cx),
+        Command::NewReminder => crate::new_reminder_window::open(cx),
         Command::Refresh => reload(cx),
         Command::OpenSettings => crate::settings_window::open_tray(cx),
         Command::Quit => cx.quit(),
@@ -313,6 +314,7 @@ fn menu_at(
     }
     entries.extend([
         Entry::Separator,
+        item("New Reminder…", Command::NewReminder),
         item(&format!("Open {}", crate::APP_NAME), Command::OpenApp),
         item("Settings…", Command::OpenSettings),
         Entry::Separator,
@@ -391,6 +393,7 @@ mod tests {
                 "Open “Home”",
                 "Refresh",
                 "---",
+                "New Reminder…",
                 "Open Vikui",
                 "Settings…",
                 "---",

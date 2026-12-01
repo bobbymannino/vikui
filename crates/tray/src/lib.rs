@@ -27,6 +27,8 @@ pub enum Command {
     OpenList,
     /// Bring the app's main window to the front.
     OpenApp,
+    /// Open the new reminder window.
+    NewReminder,
     Refresh,
     OpenSettings,
     Quit,
@@ -41,6 +43,7 @@ impl Command {
             Self::OpenTask(task_id) => format!("task:{task_id}"),
             Self::OpenList => "open-list".into(),
             Self::OpenApp => "open-app".into(),
+            Self::NewReminder => "new-reminder".into(),
             Self::Refresh => "refresh".into(),
             Self::OpenSettings => "settings".into(),
             Self::Quit => "quit".into(),
@@ -52,6 +55,7 @@ impl Command {
         Some(match id {
             "open-list" => Self::OpenList,
             "open-app" => Self::OpenApp,
+            "new-reminder" => Self::NewReminder,
             "refresh" => Self::Refresh,
             "settings" => Self::OpenSettings,
             "quit" => Self::Quit,
@@ -230,6 +234,7 @@ mod tests {
             Command::OpenTask(42),
             Command::OpenList,
             Command::OpenApp,
+            Command::NewReminder,
             Command::Refresh,
             Command::OpenSettings,
             Command::Quit,
