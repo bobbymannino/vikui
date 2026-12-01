@@ -456,6 +456,38 @@ impl StatusFilter {
     }
 }
 
+/// Which tasks to list by whether they are favourites.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FavoriteFilter {
+    #[default]
+    All,
+    Favorites,
+    NotFavorites,
+}
+
+impl FavoriteFilter {
+    pub const ALL: [Self; 3] = [Self::All, Self::Favorites, Self::NotFavorites];
+
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Favorites => "Favorites",
+            Self::NotFavorites => "Not favorites",
+        }
+    }
+
+    /// Whether `reminder`'s task is listed by this filter.
+    #[must_use]
+    pub fn matches(self, reminder: &Reminder) -> bool {
+        match self {
+            Self::All => true,
+            Self::Favorites => reminder.task_favorite,
+            Self::NotFavorites => !reminder.task_favorite,
+        }
+    }
+}
+
 /// Which labels a reminder's task must all have; none selected matches everything.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LabelFilter {
@@ -1229,6 +1261,21 @@ mod tests {
         assert_eq!(matching(StatusFilter::NotDone), [true, true, true, false]);
         assert_eq!(matching(StatusFilter::Done), [false, false, false, true]);
         assert_eq!(matching(StatusFilter::Overdue), [true, false, false, false]);
+    }
+
+    #[test]
+    fn favorite_filter_lists_favorites_others_or_all() {
+        let entry = |is_favorite| {
+            let mut task = task(1, "Rent", Vec::new());
+            task.is_favorite = is_favorite;
+            from_tasks(&[task]).remove(0)
+        };
+        let (starred, plain) = (entry(true), entry(false));
+        let matching = |filter: FavoriteFilter| [filter.matches(&starred), filter.matches(&plain)];
+        assert_eq!(FavoriteFilter::default(), FavoriteFilter::All);
+        assert_eq!(matching(FavoriteFilter::All), [true, true]);
+        assert_eq!(matching(FavoriteFilter::Favorites), [true, false]);
+        assert_eq!(matching(FavoriteFilter::NotFavorites), [false, true]);
     }
 
     #[test]

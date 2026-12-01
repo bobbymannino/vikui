@@ -25,8 +25,9 @@
 //! with no search, it asks for one; [`RemindersView::focus_search`] puts the cursor there.
 //!
 //! Below it, a status filter lists all tasks, only those done or not done, or only
-//! overdue ones (see [`reminders::StatusFilter`]), and one chip per label on the listed
-//! tasks filters to tasks with every selected label (see [`reminders::LabelFilter`]).
+//! overdue ones (see [`reminders::StatusFilter`]), a favourite filter lists all tasks,
+//! only favourites or only the others (see [`reminders::FavoriteFilter`]), and one chip
+//! per label on the listed tasks filters to tasks with every selected label (see [`reminders::LabelFilter`]).
 //!
 //! Pressing T (as in Vikunja's web app), or picking "Mark as done" from a row's context
 //! menu, reports [`RemindersEvent::SetDone`] for that row's task; the caller saves it
@@ -59,7 +60,7 @@ use gpui_kit::{
 };
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use reminders::{LabelFilter, Reminder, Search, StatusFilter};
+use reminders::{FavoriteFilter, LabelFilter, Reminder, Search, StatusFilter};
 use table_layout::TableLayout;
 
 use label_tag::LabelTag;
@@ -191,6 +192,7 @@ pub struct RemindersView {
     /// The labels a task must all have to be listed.
     label_filter: LabelFilter,
     status_filter: StatusFilter,
+    favorite_filter: FavoriteFilter,
     summary: SharedString,
     error: Option<SharedString>,
     /// Waiting for reminders (the first load or a refresh).
@@ -306,6 +308,7 @@ impl RemindersView {
             labels: Vec::new(),
             label_filter: LabelFilter::default(),
             status_filter: StatusFilter::default(),
+            favorite_filter: FavoriteFilter::default(),
             query_text: SharedString::default(),
             summary: SharedString::default(),
             error: None,
@@ -448,6 +451,13 @@ impl RemindersView {
         }
     }
 
+    fn set_favorite_filter(&mut self, favorite: FavoriteFilter, cx: &mut Context<Self>) {
+        if favorite != self.favorite_filter {
+            self.favorite_filter = favorite;
+            self.refresh_rows(cx);
+        }
+    }
+
     fn clear_labels(&mut self, cx: &mut Context<Self>) {
         if !self.label_filter.is_empty() {
             self.label_filter.clear();
@@ -548,11 +558,14 @@ impl RemindersView {
                     self.query.matches_labels(&reminder.task_labels)
                         && self.label_filter.matches(reminder)
                         && self.status_filter.matches(reminder, now)
+                        && self.favorite_filter.matches(reminder)
                 })
         });
         let mut summary = summary(set, upcoming, self.matched_tasks);
         let query = self.query_text.trim();
-        let empty_message = if self.status_filter == StatusFilter::All {
+        let empty_message = if self.status_filter == StatusFilter::All
+            && self.favorite_filter == FavoriteFilter::All
+        {
             match (self.query.is_empty(), self.label_filter.is_empty()) {
                 (true, true) if self.awaiting_search => {
                     "Type a search and press Enter. Use *label to search by label.".into()
@@ -565,8 +578,16 @@ impl RemindersView {
                 }
             }
         } else {
-            let status = self.status_filter.label().to_lowercase();
-            // e.g. "No overdue tasks matching “rent” with all the selected labels."
+            // e.g. "No overdue favorite tasks matching “rent” with all the selected labels."
+            let status = match self.status_filter {
+                StatusFilter::All => String::new(),
+                status => format!(" {}", status.label().to_lowercase()),
+            };
+            let favorite = match self.favorite_filter {
+                FavoriteFilter::All => "",
+                FavoriteFilter::Favorites => " favorite",
+                FavoriteFilter::NotFavorites => " non-favorite",
+            };
             let search = if self.query.is_empty() {
                 String::new()
             } else {
@@ -577,11 +598,12 @@ impl RemindersView {
             } else {
                 " with all the selected labels"
             };
-            format!("No {status} tasks{search}{labels}.").into()
+            format!("No{status}{favorite} tasks{search}{labels}.").into()
         };
         if !self.query.is_empty()
             || !self.label_filter.is_empty()
             || self.status_filter != StatusFilter::All
+            || self.favorite_filter != FavoriteFilter::All
         {
             summary = format!("{summary} · {} of {total} shown", rows.len()).into();
         }
@@ -789,6 +811,7 @@ impl EventEmitter<RemindersEvent> for RemindersView {}
 impl Render for RemindersView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let status_filter = self.render_status_filter(cx);
+        let favorite_filter = self.render_favorite_filter(cx);
         let label_filter = (!self.labels.is_empty()).then(|| self.render_label_filter(cx));
         let theme = cx.theme();
         let details = self
@@ -872,6 +895,7 @@ impl Render for RemindersView {
                     .gap_3()
                     .items_center()
                     .child(status_filter)
+                    .child(favorite_filter)
                     .children(label_filter),
             )
             .when_some(self.error.clone(), |this, message| {
@@ -938,6 +962,44 @@ impl RemindersView {
                             clicked.first().and_then(|ix| StatusFilter::ALL.get(*ix))
                         {
                             this.set_status_filter(*status, cx);
+                        }
+                    })),
+            )
+            .test_support()
+            .into_any_element()
+    }
+
+    /// All, favourites or not favourites; the selected one is pressed.
+    fn render_favorite_filter(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("favorite-filter")
+            .role(Role::Group)
+            .aria_label("Filter by favorite")
+            .child(
+                ButtonGroup::new("favorite-filter-buttons")
+                    .outline()
+                    .small()
+                    .children(
+                        FavoriteFilter::ALL
+                            .iter()
+                            .enumerate()
+                            .map(|(ix, favorite)| {
+                                let name = match favorite {
+                                    FavoriteFilter::All => "Show favorites and others",
+                                    FavoriteFilter::Favorites => "Show only favorites",
+                                    FavoriteFilter::NotFavorites => "Show only non-favorites",
+                                };
+                                Button::new(("favorite-filter", ix))
+                                    .label(favorite.label())
+                                    .accessibility_label(name)
+                                    .selected(*favorite == self.favorite_filter)
+                            }),
+                    )
+                    .on_click(cx.listener(|this, clicked: &Vec<usize>, _, cx| {
+                        if let Some(favorite) =
+                            clicked.first().and_then(|ix| FavoriteFilter::ALL.get(*ix))
+                        {
+                            this.set_favorite_filter(*favorite, cx);
                         }
                     })),
             )
@@ -1726,6 +1788,78 @@ mod tests {
 
         show(cx, "Show all", 0);
         assert_eq!(titles(cx), ["Late", "Later", "Paid"]);
+    }
+
+    #[gpui_kit::test]
+    fn favorite_filter_shows_favorites_others_or_all(cx: &mut TestAppContext) {
+        let now = Timestamp::now();
+        let hours = |h: i64| now + jiff::SignedDuration::from_hours(h);
+        let (handle, view) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            init(cx);
+            let reminders = vec![
+                Reminder {
+                    task_favorite: true,
+                    ..reminder(hours(1), "Rent")
+                },
+                Reminder {
+                    task_id: 2,
+                    ..reminder(hours(2), "Bins")
+                },
+                Reminder {
+                    task_id: 3,
+                    task_done: true,
+                    ..reminder(hours(-3), "Paid")
+                },
+            ];
+            open(options(), "Reminders – Home", Some(reminders), cx).unwrap()
+        });
+        let titles = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let table = view.read(cx).table.read(cx);
+                let mut titles: Vec<String> = (0..)
+                    .map_while(|ix| table.delegate().row(ix).map(|row| row.task.to_string()))
+                    .collect();
+                titles.sort();
+                titles
+            })
+        };
+        // The buttons, by index: All, Favorites, Not favorites.
+        let show = |cx: &mut TestAppContext, label: &'static str, ix: usize| {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.find_by_label("Filter by favorite");
+                window.find_by_label(label);
+                window.click(ElementId::from(("favorite-filter", ix)), cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        assert_eq!(titles(cx), ["Bins", "Paid", "Rent"]);
+
+        show(cx, "Show only favorites", 1);
+        assert_eq!(titles(cx), ["Rent"]);
+        assert!(cx.update(|cx| view.read(cx).summary.ends_with("· 1 of 3 shown")));
+        show(cx, "Show only non-favorites", 2);
+        assert_eq!(titles(cx), ["Bins", "Paid"]);
+
+        // With the status filter too, the empty list says what it looked for.
+        cx.update(|cx| {
+            view.update(cx, |view, cx| {
+                view.set_favorite_filter(FavoriteFilter::Favorites, cx);
+                view.set_status_filter(StatusFilter::Done, cx);
+            });
+        });
+        assert_eq!(titles(cx), Vec::<String>::new());
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.find_by_label("No done favorite tasks.");
+        })
+        .unwrap();
+
+        cx.update(|cx| view.update(cx, |view, cx| view.set_status_filter(StatusFilter::All, cx)));
+        show(cx, "Show favorites and others", 0);
+        assert_eq!(titles(cx), ["Bins", "Paid", "Rent"]);
     }
 
     #[gpui_kit::test]
