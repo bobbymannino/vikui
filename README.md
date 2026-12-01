@@ -111,7 +111,7 @@ shows that list's reminders whose task isn't done, and its overdue tasks (marked
 you set; pick one to edit its task. **Show the number of reminders** puts their count beside
 the icon on macOS, or in its tooltip on Windows. While the icon shows, Vikui keeps
 running with its windows closed; reopen them from the icon's menu, which can also start a
-**New Reminder**. Linux has no tray icon
+**New Reminder** or **Check for Updates**. Linux has no tray icon
 yet.
 
 Create projects and change their name, identifier, colour, description or parent: choose

@@ -31,6 +31,8 @@ pub enum Command {
     NewReminder,
     Refresh,
     OpenSettings,
+    /// Check for a newer version of the app.
+    CheckForUpdates,
     Quit,
 }
 
@@ -46,6 +48,7 @@ impl Command {
             Self::NewReminder => "new-reminder".into(),
             Self::Refresh => "refresh".into(),
             Self::OpenSettings => "settings".into(),
+            Self::CheckForUpdates => "check-for-updates".into(),
             Self::Quit => "quit".into(),
         }
     }
@@ -58,6 +61,7 @@ impl Command {
             "new-reminder" => Self::NewReminder,
             "refresh" => Self::Refresh,
             "settings" => Self::OpenSettings,
+            "check-for-updates" => Self::CheckForUpdates,
             "quit" => Self::Quit,
             _ => Self::OpenTask(id.strip_prefix("task:")?.parse().ok()?),
         })
@@ -237,6 +241,7 @@ mod tests {
             Command::NewReminder,
             Command::Refresh,
             Command::OpenSettings,
+            Command::CheckForUpdates,
             Command::Quit,
         ] {
             assert_eq!(Command::from_id(&command.id()), Some(command));

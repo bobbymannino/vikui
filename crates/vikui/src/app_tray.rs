@@ -198,6 +198,7 @@ fn run(command: Command, cx: &mut App) {
         Command::NewReminder => crate::new_reminder_window::open(cx),
         Command::Refresh => reload(cx),
         Command::OpenSettings => crate::settings_window::open_tray(cx),
+        Command::CheckForUpdates => crate::settings_window::check_for_updates(cx),
         Command::Quit => cx.quit(),
     }
 }
@@ -317,6 +318,7 @@ fn menu_at(
         item("New Reminder…", Command::NewReminder),
         item(&format!("Open {}", crate::APP_NAME), Command::OpenApp),
         item("Settings…", Command::OpenSettings),
+        item("Check for Updates…", Command::CheckForUpdates),
         Entry::Separator,
         item(&format!("Quit {}", crate::APP_NAME), Command::Quit),
     ]);
@@ -396,6 +398,7 @@ mod tests {
                 "New Reminder…",
                 "Open Vikui",
                 "Settings…",
+                "Check for Updates…",
                 "---",
                 "Quit Vikui",
             ]
