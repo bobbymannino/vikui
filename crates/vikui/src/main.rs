@@ -47,8 +47,7 @@ fn main() {
 
     // Components load their icons from the app's asset source; without this they render blank.
     let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
-    // Clicking the dock icon (macOS) brings the main window back, opening it if closed.
-    app.on_reopen(open_projects);
+    app.on_reopen(reopen);
     app.run(|cx| {
         gpui_kit::init(cx);
         app_theme::init(cx);
@@ -182,6 +181,26 @@ fn reload_projects(cx: &mut App) {
 
 /// Bring the main window, which lists the projects, to the front, or reopen it if it was
 /// closed. Signed out, the sign-in window stands in for it.
+/// Clicking the dock icon (macOS): focus the frontmost open window, or open the projects
+/// window when none is open (only the tray icon shows).
+fn reopen(cx: &mut App) {
+    cx.defer(|cx| {
+        let front = cx
+            .window_stack()
+            .and_then(|stack| stack.into_iter().next())
+            .or_else(|| cx.windows().into_iter().next());
+        if let Some(handle) = front
+            && handle
+                .update(cx, |_, window, _| window.activate_window())
+                .is_ok()
+        {
+            cx.activate(true);
+            return;
+        }
+        open_projects(cx);
+    });
+}
+
 fn open_projects(cx: &mut App) {
     // Deferred: a key binding's action runs while GPUI is still updating the window it
     // was pressed in, and bringing a window to the front from inside would fail.
