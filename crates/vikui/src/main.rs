@@ -47,6 +47,8 @@ fn main() {
 
     // Components load their icons from the app's asset source; without this they render blank.
     let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
+    // Clicking the dock icon (macOS) brings the main window back, opening it if closed.
+    app.on_reopen(open_projects);
     app.run(|cx| {
         gpui_kit::init(cx);
         app_theme::init(cx);
