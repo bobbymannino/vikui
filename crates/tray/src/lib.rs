@@ -29,6 +29,8 @@ pub enum Command {
     OpenApp,
     /// Open the new reminder window.
     NewReminder,
+    /// Open the window that searches every project.
+    Search,
     Refresh,
     OpenSettings,
     /// Check for a newer version of the app.
@@ -46,6 +48,7 @@ impl Command {
             Self::OpenList => "open-list".into(),
             Self::OpenApp => "open-app".into(),
             Self::NewReminder => "new-reminder".into(),
+            Self::Search => "search".into(),
             Self::Refresh => "refresh".into(),
             Self::OpenSettings => "settings".into(),
             Self::CheckForUpdates => "check-for-updates".into(),
@@ -59,6 +62,7 @@ impl Command {
             "open-list" => Self::OpenList,
             "open-app" => Self::OpenApp,
             "new-reminder" => Self::NewReminder,
+            "search" => Self::Search,
             "refresh" => Self::Refresh,
             "settings" => Self::OpenSettings,
             "check-for-updates" => Self::CheckForUpdates,
@@ -239,6 +243,7 @@ mod tests {
             Command::OpenList,
             Command::OpenApp,
             Command::NewReminder,
+            Command::Search,
             Command::Refresh,
             Command::OpenSettings,
             Command::CheckForUpdates,
