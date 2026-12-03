@@ -179,11 +179,16 @@ fn reload_projects(cx: &mut App) {
     });
 }
 
-/// Bring the main window, which lists the projects, to the front, or reopen it if it was
-/// closed. Signed out, the sign-in window stands in for it.
 /// Clicking the dock icon (macOS): focus the frontmost open window, or open the projects
 /// window when none is open (only the tray icon shows).
 fn reopen(cx: &mut App) {
+    // GPUI calls this outside an update, where deferred work never runs; a task's update
+    // does run it.
+    cx.spawn(async |cx| cx.update(focus_or_open_projects))
+        .detach();
+}
+
+fn focus_or_open_projects(cx: &mut App) {
     cx.defer(|cx| {
         let front = cx
             .window_stack()
@@ -201,6 +206,8 @@ fn reopen(cx: &mut App) {
     });
 }
 
+/// Bring the main window, which lists the projects, to the front, or reopen it if it was
+/// closed. Signed out, the sign-in window stands in for it.
 fn open_projects(cx: &mut App) {
     // Deferred: a key binding's action runs while GPUI is still updating the window it
     // was pressed in, and bringing a window to the front from inside would fail.
