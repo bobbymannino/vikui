@@ -196,6 +196,7 @@ fn run(command: Command, cx: &mut App) {
         }
         Command::OpenApp => crate::open_projects(cx),
         Command::NewReminder => crate::new_reminder_window::open(cx),
+        Command::Search => crate::reminders_window::show_search(cx),
         Command::Refresh => reload(cx),
         Command::OpenSettings => crate::settings_window::open_tray(cx),
         Command::CheckForUpdates => crate::settings_window::check_for_updates(cx),
@@ -316,6 +317,7 @@ fn menu_at(
     entries.extend([
         Entry::Separator,
         item("New Reminder…", Command::NewReminder),
+        item("Search All Tasks…", Command::Search),
         item(&format!("Open {}", crate::APP_NAME), Command::OpenApp),
         item("Settings…", Command::OpenSettings),
         item("Check for Updates…", Command::CheckForUpdates),
@@ -396,6 +398,7 @@ mod tests {
                 "Refresh",
                 "---",
                 "New Reminder…",
+                "Search All Tasks…",
                 "Open Vikui",
                 "Settings…",
                 "Check for Updates…",
