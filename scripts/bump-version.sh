@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bump the workspace version, update Cargo.lock and commit it.
+# Bump the workspace version, update Cargo.lock, commit it and tag the commit.
 #
 # Usage: scripts/bump-version.sh <major|minor|patch|X.Y.Z>
 set -euo pipefail
@@ -45,6 +45,11 @@ if [[ "$next" == "$current" ]]; then
     exit 1
 fi
 
+if git rev-parse --quiet --verify "refs/tags/v$next" > /dev/null; then
+    echo "error: tag v$next already exists" >&2
+    exit 1
+fi
+
 # Replace only the [workspace.package] version.
 awk -v next_version="$next" '
     /^\[/ { in_package = ($0 == "[workspace.package]") }
@@ -60,6 +65,7 @@ cargo update --workspace --quiet
 
 git add Cargo.toml Cargo.lock
 git commit --quiet -m "chore: bump to v$next"
+git tag "v$next"
 
-echo "Bumped $current -> $next and committed."
-echo "To release: git tag v$next && git push origin main v$next"
+echo "Bumped $current -> $next, committed and tagged v$next."
+echo "To release: git push origin HEAD v$next"
