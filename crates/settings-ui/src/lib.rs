@@ -309,7 +309,7 @@ type ThemeSelect = SelectState<Vec<SharedString>>;
 impl EventEmitter<SettingsEvent> for SettingsView {}
 
 impl SettingsView {
-    /// `check_on_open` is the saved "Check for updates on open" preference and `theme`
+    /// `check_on_open` is the saved "Check for updates automatically" preference and `theme`
     /// the saved appearance and themes.
     pub fn new(
         about: About,
@@ -651,8 +651,8 @@ impl SettingsView {
             .child(
                 Switch::new("check-updates-on-open")
                     .checked(self.check_on_open)
-                    .label("Check for updates on open")
-                    .accessibility_label("Check for updates on open")
+                    .label("Check for updates automatically")
+                    .accessibility_label("Check for updates automatically")
                     .on_change(cx.listener(|this, on: &bool, _, cx| {
                         this.toggle_check_on_open(*on, cx);
                     })),
@@ -1171,7 +1171,7 @@ mod tests {
         let toggle = |cx: &mut TestAppContext| {
             cx.update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
-                window.find_by_label("Check for updates on open");
+                window.find_by_label("Check for updates automatically");
                 window.click("check-updates-on-open", cx);
             })
             .unwrap();

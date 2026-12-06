@@ -76,9 +76,7 @@ fn main() {
             app_menu::refresh(cx);
             let in_tray = std::env::args().skip(1).any(|arg| arg == TRAY_ARG);
             open_initial_window(in_tray, cx);
-            if preferences.check_for_updates_on_open {
-                settings_window::check_on_launch(cx);
-            }
+            settings_window::check_in_background(cx);
         });
     });
 }

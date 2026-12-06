@@ -79,9 +79,9 @@ libfontconfig-dev libfreetype-dev pkg-config`).
 
 ## Updating
 
-Vikui checks [Releases](../../releases) when it opens and shows the **Updates** tab of
-**Settings** if a newer version is out; opening **Settings** (`Mod+,`) checks too. Turn
-off **Check for updates on open** under **Updates** to check only when you choose **Check
+Vikui checks [Releases](../../releases) when it opens and twice a day while it runs, and
+shows the **Updates** tab of **Settings** if a newer version is out; opening **Settings**
+(`Mod+,`) checks too. Turn off **Check for updates automatically** under **Updates** to check only when you choose **Check
 for Updates…** from the Vikui menu or the button there. Click **Update to <version> and
 Restart**: Vikui downloads it, checks its SHA-256 checksum, replaces itself and
 relaunches. Prereleases are never offered.

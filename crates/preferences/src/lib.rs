@@ -22,7 +22,7 @@ const FILE: &str = "preferences.json";
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
-    /// Look for a newer release when the app opens.
+    /// Look for a newer release when the app opens and twice a day while it runs.
     pub check_for_updates_on_open: bool,
     /// The colour themes and whether to follow the system's light or dark appearance.
     pub theme: ThemePreferences,

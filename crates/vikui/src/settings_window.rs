@@ -1,12 +1,14 @@
 //! Opens the settings window, or brings the open one to the front, and carries out the
 //! update checks and installs it asks for.
 //!
-//! With "Check for updates on open" on, the app checks when it starts and opens this
-//! window only if an update is available; opening the window checks too. Checking from
+//! With "Check for updates automatically" on, the app checks when it starts and twice a
+//! day while it runs, and opens this window only if a new update is available; opening
+//! the window checks too. Checking from
 //! the menu, or finding an update at launch, shows the Updates tab.
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::{Duration, SystemTime};
 
 use gpui_kit::component::ThemeMode;
 use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, Global, WeakEntity};
@@ -98,7 +100,7 @@ pub fn show_theme(cx: &mut App) {
 }
 
 /// Open the settings window, or activate it if it is already open. Opening it checks for
-/// updates if "Check for updates on open" is on, so an available one is a click away.
+/// updates if "Check for updates automatically" is on, so an available one is a click away.
 pub fn open(cx: &mut App) {
     let check = crate::app_preferences::get(cx).check_for_updates_on_open;
     if let Some((opened, true)) = open_view(cx)
@@ -308,9 +310,57 @@ pub fn check_for_updates(cx: &mut App) {
     }
 }
 
-/// Check for updates as the app starts, opening the settings window only if one is
-/// available. Failures are logged, not shown: the user didn't ask for this check.
-pub fn check_on_launch(cx: &mut App) {
+/// How often to check for updates while the app runs: twice a day.
+const CHECK_EVERY: Duration = Duration::from_hours(12);
+
+/// How often to see whether [`CHECK_EVERY`] has passed. Elapsed time is read from the
+/// wall clock, so a check missed while the computer slept runs soon after it wakes.
+const CHECK_TICK: Duration = Duration::from_mins(10);
+
+/// When the last unasked-for check ran, and the newest version it offered.
+#[derive(Default)]
+struct BackgroundChecks {
+    last: Option<SystemTime>,
+    offered: Option<String>,
+}
+
+impl Global for BackgroundChecks {}
+
+/// Check for updates as the app starts, then twice a day while it runs, as long as
+/// "Check for updates automatically" is on.
+pub fn check_in_background(cx: &mut App) {
+    if crate::app_preferences::get(cx).check_for_updates_on_open {
+        check_quietly(cx);
+    }
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(CHECK_TICK).await;
+            cx.update(|cx| {
+                let due = cx
+                    .default_global::<BackgroundChecks>()
+                    .last
+                    .is_none_or(|last| is_due(last, SystemTime::now()));
+                if due && crate::app_preferences::get(cx).check_for_updates_on_open {
+                    check_quietly(cx);
+                }
+            });
+        }
+    })
+    .detach();
+}
+
+/// Whether a check last made at `last` is due again at `now`. A clock set back counts
+/// as due, so it can't stop checks.
+fn is_due(last: SystemTime, now: SystemTime) -> bool {
+    now.duration_since(last)
+        .map_or(true, |elapsed| elapsed >= CHECK_EVERY)
+}
+
+/// Check for updates, opening the settings window only for a version not offered
+/// before, so a dismissed update doesn't keep coming back. Failures are logged, not
+/// shown: the user didn't ask for this check.
+fn check_quietly(cx: &mut App) {
+    cx.default_global::<BackgroundChecks>().last = Some(SystemTime::now());
     let updater = match new_updater() {
         Ok(updater) => updater,
         Err(err) => return log::warn!("not checking for updates: {err}"),
@@ -320,6 +370,12 @@ pub fn check_on_launch(cx: &mut App) {
         Ok(Some(release)) => {
             log::info!("Vikui {} is available", release.version);
             cx.update(|cx| {
+                let version = release.version.to_string();
+                let offered = &mut cx.default_global::<BackgroundChecks>().offered;
+                if offered.as_ref() == Some(&version) {
+                    return;
+                }
+                *offered = Some(version);
                 if let Some((opened, _)) = open_view(cx) {
                     opened.show_updates(cx);
                     opened.updates.found(release, cx);
@@ -327,7 +383,7 @@ pub fn check_on_launch(cx: &mut App) {
             });
         }
         Ok(None) => log::info!("Vikui is up to date"),
-        Err(err) => log::warn!("update check on launch failed: {err}"),
+        Err(err) => log::warn!("background update check failed: {err}"),
     })
     .detach();
 }
@@ -554,6 +610,16 @@ mod tests {
         assert_eq!(about.name, "Vikui");
         assert_eq!(about.version, env!("CARGO_PKG_VERSION"));
         assert!(about.repository.starts_with("https://"));
+    }
+
+    #[test]
+    fn checks_twice_a_day() {
+        let last = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        assert!(!is_due(last, last));
+        assert!(!is_due(last, last + CHECK_EVERY - Duration::from_secs(1)));
+        assert!(is_due(last, last + CHECK_EVERY));
+        assert!(is_due(last, last - Duration::from_secs(1)));
+        assert_eq!(CHECK_EVERY * 2, Duration::from_hours(24));
     }
 
     #[test]
