@@ -6,7 +6,7 @@
 //! the window checks too. Checking from
 //! the menu, or finding an update at launch, shows the Updates tab.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
@@ -19,6 +19,8 @@ use settings_ui::{
     TraySettings, TraySourceChoice, TraySourceId, UpdateStatus,
 };
 use updater::{Release, Updater};
+
+use crate::app_windows::NewWindow;
 
 /// The open settings window, so a second request focuses it instead of opening another.
 #[derive(Default)]
@@ -73,10 +75,7 @@ fn theme_choices(cx: &App) -> ThemeChoices {
 /// Show the saved appearance and the themes shown in the settings window, if it is open,
 /// e.g. after they were changed from the menu bar.
 pub fn show_theme(cx: &mut App) {
-    let Some(opened) = cx
-        .try_global::<SettingsWindow>()
-        .and_then(|open| open.0.clone())
-    else {
+    let Some(opened) = opened(cx) else {
         return;
     };
     let Some(view) = opened.view.upgrade() else {
@@ -102,24 +101,26 @@ pub fn show_theme(cx: &mut App) {
 /// Open the settings window, or activate it if it is already open. Opening it checks for
 /// updates if "Check for updates automatically" is on, so an available one is a click away.
 pub fn open(cx: &mut App) {
-    let check = crate::app_preferences::get(cx).check_for_updates_on_open;
-    open_view(cx, move |opened, just_opened, cx| {
-        if just_opened && check {
-            opened.updates.check(cx);
-        }
-    });
+    open_then(cx, |_, _| {});
 }
 
 /// Open the settings window on its Tray tab.
 pub fn open_tray(cx: &mut App) {
+    open_then(cx, |opened, cx| {
+        if let Some(view) = opened.view.upgrade() {
+            view.update(cx, |view, cx| view.set_tab(SettingsTab::Tray, cx));
+        }
+    });
+}
+
+/// [`open`] the settings window, then `then` it.
+fn open_then(cx: &mut App, then: impl FnOnce(Opened, &mut App) + 'static) {
     let check = crate::app_preferences::get(cx).check_for_updates_on_open;
     open_view(cx, move |opened, just_opened, cx| {
         if just_opened && check {
             opened.updates.check(cx);
         }
-        if let Some(view) = opened.view.upgrade() {
-            view.update(cx, |view, cx| view.set_tab(SettingsTab::Tray, cx));
-        }
+        then(opened, cx);
     });
 }
 
@@ -396,36 +397,26 @@ fn check_quietly(cx: &mut App) {
 /// Bring the settings window to the front, or open it, then `then` it, saying whether
 /// it was just opened.
 fn open_view(cx: &mut App, then: impl FnOnce(Opened, bool, &mut App) + 'static) {
-    if let Some(opened) = cx
-        .try_global::<SettingsWindow>()
-        .and_then(|open| open.0.clone())
-        && opened.view.upgrade().is_some()
-        && opened
-            .handle
-            .update(cx, |_, window, _| window.activate_window())
-            .is_ok()
-    {
-        return then(opened, false, cx);
-    }
-    let title = format!("Settings – {}", crate::APP_NAME);
-    let options = crate::app_windows::options(
-        crate::app_windows::WindowKind::Settings,
-        title,
-        480.,
-        560.,
-        cx,
-    );
-    let check_on_open = crate::app_preferences::get(cx).check_for_updates_on_open;
-    let theme = theme_choices(cx);
-    crate::app_windows::open_once(
+    // Set when this asks for the window and it opens.
+    let opened_here = Rc::new(Cell::new(false));
+    let set_opened_here = Rc::clone(&opened_here);
+    crate::app_windows::show(
         crate::app_windows::WindowKind::Settings,
         (),
+        format!("Settings – {}", crate::APP_NAME),
         cx,
-        |cx| settings_ui::open(options, about(), check_on_open, theme, cx),
-        setup,
+        move |options, cx| {
+            let check_on_open = crate::app_preferences::get(cx).check_for_updates_on_open;
+            let theme = theme_choices(cx);
+            let opening = settings_ui::open(options, about(), check_on_open, theme, cx);
+            Some(NewWindow::new(opening, move |handle, view, cx| {
+                set_opened_here.set(true);
+                setup(handle, view, cx);
+            }))
+        },
         move |_, _, cx| {
             if let Some(opened) = opened(cx) {
-                then(opened, true, cx);
+                then(opened, opened_here.get(), cx);
             }
         },
     );

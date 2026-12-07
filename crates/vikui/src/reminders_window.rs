@@ -12,7 +12,7 @@
 //!
 //! Double-clicking a reminder does what the preferences say (opening its task by default).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -26,6 +26,7 @@ use reminders::Source;
 use reminders_ui::{RemindersEvent, RemindersView};
 use vikunja::{Client, Task};
 
+use crate::app_windows::NewWindow;
 use crate::task_window::{self, SaveTask, TaskChange};
 
 /// What one window has loaded, shared by its list and details panel.
@@ -49,7 +50,6 @@ impl Loaded {
 /// An open window and what loads it, so opening its source again reuses it instead of
 /// piling up windows.
 struct Opened {
-    handle: AnyWindowHandle,
     view: WeakEntity<RemindersView>,
     load: Rc<Loader>,
 }
@@ -82,44 +82,27 @@ pub fn open(
     on_session_expired: impl Fn(&mut App) + 'static,
     cx: &mut App,
 ) {
-    let windows = &mut cx.default_global::<RemindersWindow>().browse;
-    windows.retain(|opened| opened.view.upgrade().is_some());
-    let existing = windows
-        .iter()
-        .find(|opened| opened.source() == *source)
-        .map(|opened| opened.handle);
-    if let Some(handle) = existing
-        && handle
-            .update(cx, |_, window, _| window.activate_window())
-            .is_ok()
-    {
-        return;
-    }
-
-    let title = source.title();
-    let options = crate::app_windows::options(
-        crate::app_windows::WindowKind::Reminders,
-        title.clone(),
-        1200.,
-        560.,
-        cx,
-    );
     let source = source.clone();
-    crate::app_windows::open_once(
+    crate::app_windows::show(
         crate::app_windows::WindowKind::Reminders,
         source.clone(),
+        source.title(),
         cx,
-        |cx| reminders_ui::open(options, title, None, cx),
-        move |handle, view, cx| {
-            let opened = fill(
-                handle,
-                view,
-                &source,
-                session,
-                Rc::new(on_session_expired),
-                cx,
-            );
-            cx.default_global::<RemindersWindow>().browse.push(opened);
+        |options, cx| {
+            let opening = reminders_ui::open(options, source.title(), None, cx);
+            Some(NewWindow::new(opening, move |handle, view, cx| {
+                let opened = fill(
+                    handle,
+                    view,
+                    &source,
+                    session,
+                    Rc::new(on_session_expired),
+                    cx,
+                );
+                let browse = &mut cx.default_global::<RemindersWindow>().browse;
+                browse.retain(|opened| opened.view.upgrade().is_some());
+                browse.push(opened);
+            }))
         },
         |_, _, _| {},
     );
@@ -140,9 +123,6 @@ pub fn show_search(cx: &mut App) {
                 .inspect_err(|err| log::warn!("couldn't focus the search window: {err:#}"))
                 .ok();
         };
-        if let Some((handle, view)) = open_search_view(cx) {
-            return focus(handle, &view, cx);
-        }
         let Some(signed_in) = crate::app_session::get(cx) else {
             return;
         };
@@ -186,12 +166,6 @@ fn reload_favorites(except: &WeakEntity<RemindersView>, cx: &mut App) {
     }
 }
 
-/// The open search window and its view.
-fn open_search_view(cx: &App) -> Option<(AnyWindowHandle, Entity<RemindersView>)> {
-    let opened = cx.try_global::<RemindersWindow>()?.search.as_ref()?;
-    Some((opened.handle, opened.view.upgrade()?))
-}
-
 /// Show the tasks matching `text` in every project in the search window, opening it if
 /// needed.
 ///
@@ -220,63 +194,39 @@ fn search_then(
     then: impl FnOnce(AnyWindowHandle, &Entity<RemindersView>, &mut App) + 'static,
     cx: &mut App,
 ) {
-    let open = cx
-        .default_global::<RemindersWindow>()
-        .search
-        .as_ref()
-        .filter(|opened| opened.view.upgrade().is_some())
-        .map(|opened| (opened.handle, opened.view.clone(), Rc::clone(&opened.load)));
-    if let Some((handle, view, load)) = open
-        && let Some(view) = view.upgrade()
-        && handle
-            .update(cx, |_, window, cx| {
-                if let Some(text) = text {
-                    view.update(cx, |view, cx| view.set_server_search(text, window, cx));
-                }
-                window.activate_window();
-            })
-            .is_ok()
-    {
-        if let Some(text) = text {
-            load.search(Source::Search(text.to_owned()), cx);
-        }
-        return then(handle, &view, cx);
-    }
-
     let text = text.map(str::to_owned);
     let source = Source::Search(text.clone().unwrap_or_default());
-    let options = crate::app_windows::options(
-        crate::app_windows::WindowKind::Search,
-        source.title(),
-        1200.,
-        560.,
-        cx,
-    );
+    // Set when this asks for the window and it opens, already showing `text`.
+    let opened_here = Rc::new(Cell::new(false));
     let opening_text = text.clone().unwrap_or_default();
-    crate::app_windows::open_once(
+    let set_opened_here = Rc::clone(&opened_here);
+    crate::app_windows::show(
         crate::app_windows::WindowKind::Search,
         (),
+        source.title(),
         cx,
-        move |cx| reminders_ui::open_search(options, &opening_text, cx),
-        move |handle, view, cx| {
-            let opened = fill(handle, view, &source, session, on_session_expired, cx);
-            let load = Rc::clone(&opened.load);
-            cx.default_global::<RemindersWindow>().search = Some(opened);
-            cx.subscribe(view, move |_, event, cx| {
-                if let RemindersEvent::Search(text) = event {
-                    load.search(Source::Search(text.to_string()), cx);
-                }
-            })
-            .detach();
+        move |options, cx| {
+            let opening = reminders_ui::open_search(options, &opening_text, cx);
+            Some(NewWindow::new(opening, move |handle, view, cx| {
+                set_opened_here.set(true);
+                let opened = fill(handle, view, &source, session, on_session_expired, cx);
+                let load = Rc::clone(&opened.load);
+                cx.default_global::<RemindersWindow>().search = Some(opened);
+                cx.subscribe(view, move |_, event, cx| {
+                    if let RemindersEvent::Search(text) = event {
+                        load.search(Source::Search(text.to_string()), cx);
+                    }
+                })
+                .detach();
+            }))
         },
         move |handle, view, cx| {
-            // Asked for another search while the window opened: show the latest.
             if let Some(text) = text
+                && !opened_here.get()
                 && let Some(load) = cx
                     .try_global::<RemindersWindow>()
                     .and_then(|open| open.search.as_ref())
                     .map(|opened| Rc::clone(&opened.load))
-                && *load.source.borrow() != Source::Search(text.clone())
             {
                 handle
                     .update(cx, |_, window, cx| {
@@ -341,7 +291,6 @@ fn fill(
     })
     .detach();
     Opened {
-        handle,
         view: view.downgrade(),
         load,
     }
@@ -732,10 +681,9 @@ impl SaveTargets {
 #[cfg(test)]
 mod tests {
     use gpui_kit::TestAppContext;
-    use login::Credentials;
-    use vikunja::{ServerUrl, Token};
 
     use super::*;
+    use crate::app_session::testing::session;
 
     fn project(id: i64, title: &str) -> Source {
         Source::Project {
@@ -743,17 +691,6 @@ mod tests {
             title: title.into(),
             subproject_ids: Vec::new(),
         }
-    }
-
-    /// Nothing listens on the server's port, so any request fails at once.
-    fn session() -> Arc<Session> {
-        Arc::new(Session::new(Credentials {
-            server: ServerUrl::parse("http://127.0.0.1:9").unwrap(),
-            username: "test".into(),
-            password: "test".into(),
-            token: Token::new("test"),
-            refresh_token: None,
-        }))
     }
 
     /// The open windows, and the source the reminders window lists.

@@ -121,15 +121,12 @@ fn go_to(index: usize, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use std::rc::Rc;
-    use std::sync::Arc;
 
     use gpui_kit::test::TestEventExt as _;
     use gpui_kit::{AppContext as _, TestAppContext};
-    use login::{Credentials, Session};
-    use vikunja::{ServerUrl, Token};
 
     use super::*;
+    use crate::app_session::testing;
 
     fn project(id: i64, title: &str) -> Project {
         Project {
@@ -142,17 +139,6 @@ mod tests {
             is_favorite: false,
             hex_color: String::new(),
         }
-    }
-
-    /// Background work never runs (the test doesn't park), so nothing is requested.
-    fn session() -> Arc<Session> {
-        Arc::new(Session::new(Credentials {
-            server: ServerUrl::parse("http://127.0.0.1:9").unwrap(),
-            username: "test".into(),
-            password: "test".into(),
-            token: Token::new("test"),
-            refresh_token: None,
-        }))
     }
 
     fn names(items: &[MenuItem]) -> Vec<String> {
@@ -188,7 +174,7 @@ mod tests {
         cx.update(|cx| {
             cx.dispatch_action(&GoToProject { index: 1 });
             assert_eq!(cx.windows().len(), 0, "signed out: nothing opens");
-            app_session::set(session(), Rc::new(|_| {}), cx);
+            testing::sign_in(cx);
             cx.dispatch_action(&GoToProject { index: 0 });
         });
         cx.run_until_parked();

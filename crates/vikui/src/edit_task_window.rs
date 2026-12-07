@@ -8,18 +8,13 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, Global, WeakEntity};
+use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, WeakEntity};
 use jiff::tz::TimeZone;
 use new_reminder::{Draft, Edit, Options};
 use new_reminder_ui::{NewReminderEvent, NewReminderView};
 use vikunja::Task;
 
-use crate::app_session::{self, SignedIn};
-
-#[derive(Default)]
-struct EditWindows(HashMap<i64, (AnyWindowHandle, WeakEntity<NewReminderView>)>);
-
-impl Global for EditWindows {}
+use crate::app_session::SignedIn;
 
 /// What a window needs once its task has loaded.
 #[derive(Default)]
@@ -34,31 +29,13 @@ type Shared = Rc<RefCell<Loaded>>;
 /// Open a window to edit `task_id`, or bring its window to the front. Does nothing
 /// while signed out.
 pub fn open(task_id: i64, cx: &mut App) {
-    let windows = &mut cx.default_global::<EditWindows>().0;
-    windows.retain(|_, (_, view)| view.upgrade().is_some());
-    if let Some(handle) = windows.get(&task_id).map(|(handle, _)| *handle)
-        && handle
-            .update(cx, |_, window, _| window.activate_window())
-            .is_ok()
-    {
-        return;
-    }
-    let Some(signed_in) = app_session::get(cx) else {
-        return;
-    };
-    let options = crate::app_windows::options(
-        crate::app_windows::WindowKind::EditTask,
-        "Edit Task",
-        520.,
-        684.,
-        cx,
-    );
-    crate::app_windows::open_once(
+    crate::app_windows::show_signed_in(
         crate::app_windows::WindowKind::EditTask,
         task_id,
+        "Edit Task",
         cx,
-        |cx| new_reminder_ui::open_edit(options, cx),
-        move |handle, view, cx| setup(task_id, handle, view, signed_in, cx),
+        new_reminder_ui::open_edit,
+        move |handle, view, signed_in, cx| setup(task_id, handle, view, signed_in, cx),
         |_, _, _| {},
     );
 }
@@ -71,9 +48,6 @@ fn setup(
     signed_in: SignedIn,
     cx: &mut App,
 ) {
-    cx.default_global::<EditWindows>()
-        .0
-        .insert(task_id, (handle, view.downgrade()));
     let shared: Shared = Rc::default();
     load(
         task_id,
@@ -229,49 +203,19 @@ fn close(handle: AnyWindowHandle, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
 
     use gpui_kit::TestAppContext;
-    use login::{Credentials, Session};
-    use vikunja::{ServerUrl, Token};
 
     use super::*;
-
-    /// Nothing listens on the server's port, so any request fails at once.
-    fn session() -> Arc<Session> {
-        Arc::new(Session::new(Credentials {
-            server: ServerUrl::parse("http://127.0.0.1:9").unwrap(),
-            username: "test".into(),
-            password: "test".into(),
-            token: Token::new("test"),
-            refresh_token: None,
-        }))
-    }
+    use crate::app_session::testing;
 
     #[gpui_kit::test]
     fn opens_one_window_per_task_and_only_when_signed_in(cx: &mut TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             new_reminder_ui::init(cx);
-            open(7, cx);
         });
-        cx.run_until_parked();
-        assert!(
-            cx.update(|cx| cx.windows().is_empty()),
-            "signed out: nothing to edit"
-        );
-
-        cx.update(|cx| {
-            app_session::set(session(), Rc::new(|_| {}), cx);
-            open(7, cx);
-            open(7, cx);
-        });
-        cx.run_until_parked();
-        assert_eq!(
-            cx.update(|cx| cx.windows().len()),
-            1,
-            "opening the same task again while it opens reuses it"
-        );
+        testing::assert_opens_once_signed_in(cx, |cx| open(7, cx));
         cx.update(|cx| {
             open(7, cx);
             open(8, cx);

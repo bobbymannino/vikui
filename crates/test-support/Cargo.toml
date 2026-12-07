@@ -1,0 +1,13 @@
+[package]
+name = "test-support"
+description = "Helpers for the UI crates' tests, no UI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

@@ -3,50 +3,27 @@
 //!
 //! After a save, open reminders windows reload so they show the new name and colour.
 
-use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, Global, WeakEntity};
+use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, WeakEntity};
 use labels_ui::{LabelsEvent, LabelsView};
 use vikunja::LabelDraft;
 
-use crate::app_session::{self, SignedIn};
-
-#[derive(Default)]
-struct LabelsWindow(Option<(AnyWindowHandle, WeakEntity<LabelsView>)>);
-
-impl Global for LabelsWindow {}
+use crate::app_session::SignedIn;
 
 /// Open the labels window, or bring it to the front. Does nothing while signed out.
 pub fn open(cx: &mut App) {
-    if let Some((handle, view)) = cx.default_global::<LabelsWindow>().0.clone()
-        && view.upgrade().is_some()
-        && handle
-            .update(cx, |_, window, _| window.activate_window())
-            .is_ok()
-    {
-        return;
-    }
-    let Some(signed_in) = app_session::get(cx) else {
-        return;
-    };
-    let options = crate::app_windows::options(
-        crate::app_windows::WindowKind::Labels,
-        "Labels",
-        640.,
-        480.,
-        cx,
-    );
-    crate::app_windows::open_once(
+    crate::app_windows::show_signed_in(
         crate::app_windows::WindowKind::Labels,
         (),
+        "Labels",
         cx,
-        |cx| labels_ui::open(options, cx),
-        move |handle, view, cx| setup(handle, view, signed_in, cx),
+        labels_ui::open,
+        setup,
         |_, _, _| {},
     );
 }
 
 /// Load the labels into a newly opened window and save what it reports.
 fn setup(handle: AnyWindowHandle, view: &Entity<LabelsView>, signed_in: SignedIn, cx: &mut App) {
-    cx.default_global::<LabelsWindow>().0 = Some((handle, view.downgrade()));
     load(handle, view.downgrade(), signed_in.clone(), cx);
     cx.subscribe(view, move |view, event, cx| {
         let (label_id, draft) = match event {
@@ -141,57 +118,18 @@ fn save(
 
 #[cfg(test)]
 mod tests {
-    use std::rc::Rc;
-    use std::sync::Arc;
 
     use gpui_kit::TestAppContext;
-    use login::{Credentials, Session};
-    use vikunja::{ServerUrl, Token};
 
     use super::*;
-
-    /// Nothing listens on the server's port, so any request fails at once.
-    fn session() -> Arc<Session> {
-        Arc::new(Session::new(Credentials {
-            server: ServerUrl::parse("http://127.0.0.1:9").unwrap(),
-            username: "test".into(),
-            password: "test".into(),
-            token: Token::new("test"),
-            refresh_token: None,
-        }))
-    }
+    use crate::app_session::testing;
 
     #[gpui_kit::test]
     fn opens_one_window_and_only_when_signed_in(cx: &mut TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             labels_ui::init(cx);
-            open(cx);
         });
-        cx.run_until_parked();
-        assert!(
-            cx.update(|cx| cx.windows().is_empty()),
-            "signed out: no labels to show"
-        );
-
-        cx.update(|cx| {
-            app_session::set(session(), Rc::new(|_| {}), cx);
-            open(cx);
-            open(cx);
-        });
-        cx.run_until_parked();
-        let windows = cx.update(|cx| cx.windows());
-        assert_eq!(
-            windows.len(),
-            1,
-            "opening it again while it opens reuses it"
-        );
-        cx.update(open);
-        cx.run_until_parked();
-        assert_eq!(
-            cx.update(|cx| cx.windows()),
-            windows,
-            "opening it again reuses it"
-        );
+        testing::assert_opens_once_signed_in(cx, open);
     }
 }

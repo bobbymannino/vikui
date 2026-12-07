@@ -24,7 +24,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use app_windows::WindowKind;
+use app_windows::{NewWindow, WindowKind};
 use gpui_kit::component::Theme;
 use gpui_kit::{AnyView, AnyWindowHandle, App, AppContext as _, Global, WeakEntity, Window};
 use login::{Credentials, Session};
@@ -120,7 +120,7 @@ fn open_login(
     cx: &mut App,
     then: impl FnOnce(AnyWindowHandle, &mut App) + 'static,
 ) {
-    let options = app_windows::options(WindowKind::Login, "Sign in – Vikui", 480., 560., cx);
+    let options = app_windows::options(WindowKind::Login, "Sign in – Vikui", cx);
     let opening = login_ui::open(options, prompt, cx, open_overview);
     cx.spawn(async move |cx| match opening.await {
         Ok(handle) => cx.update(|cx| {
@@ -244,7 +244,6 @@ fn open_projects(cx: &mut App) {
 
 /// Open the main window, listing the projects of the signed-in session.
 fn open_main_window(signed_in: app_session::SignedIn, cx: &mut App) {
-    let options = app_windows::options(WindowKind::Main, APP_NAME, 960., 640., cx);
     let app_session::SignedIn {
         session,
         on_session_expired: expire,
@@ -297,25 +296,28 @@ fn open_main_window(signed_in: app_session::SignedIn, cx: &mut App) {
         .detach();
         view.into()
     };
-    app_windows::open_once(
+    app_windows::show(
         WindowKind::Main,
         (),
+        APP_NAME,
         cx,
-        |cx| overview_ui::open(options, cx, content),
-        move |_, overview, cx| {
-            cx.subscribe(overview, move |_, event, cx| match event {
-                OverviewEvent::Search(text) => {
-                    let expire = Rc::clone(&search_expire);
-                    reminders_window::open_search(
-                        text,
-                        Arc::clone(&search_session),
-                        move |cx| expire(cx),
-                        cx,
-                    );
-                }
-                OverviewEvent::OpenSettings => settings_window::open(cx),
-            })
-            .detach();
+        |options, cx| {
+            let opening = overview_ui::open(options, cx, content);
+            Some(NewWindow::new(opening, move |_, overview, cx| {
+                cx.subscribe(overview, move |_, event, cx| match event {
+                    OverviewEvent::Search(text) => {
+                        let expire = Rc::clone(&search_expire);
+                        reminders_window::open_search(
+                            text,
+                            Arc::clone(&search_session),
+                            move |cx| expire(cx),
+                            cx,
+                        );
+                    }
+                    OverviewEvent::OpenSettings => settings_window::open(cx),
+                })
+                .detach();
+            }))
         },
         |_, _, _| {},
     );

@@ -8,11 +8,13 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, Global, WeakEntity};
+use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, Global};
 use reminder_details::ReminderDetails;
 use reminder_details_ui::{ReminderDetailsEvent, ReminderDetailsView};
 use reminders::Reminder;
 use vikunja::{ServerUrl, Task};
+
+use crate::app_windows::NewWindow;
 
 /// A change to save to a task from its window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,18 +28,22 @@ pub enum TaskChange {
 /// Saves a change to a task: `(task_id, change)`.
 pub type SaveTask = Rc<dyn Fn(i64, TaskChange, &mut App)>;
 
-struct Opened {
-    handle: AnyWindowHandle,
-    view: WeakEntity<ReminderDetailsView>,
-    /// The reminder the window was opened from, to rebuild its details after a save.
-    reminder: Reminder,
-}
-
-/// Open task windows by task id.
+/// The reminder each task window was opened from, by task id, to rebuild its details
+/// after a save.
 #[derive(Default)]
-struct TaskWindows(HashMap<i64, Opened>);
+struct TaskReminders(HashMap<i64, Reminder>);
 
-impl Global for TaskWindows {}
+impl Global for TaskReminders {}
+
+/// The open window for `task_id`'s task, its view and the reminder it shows.
+fn opened(
+    task_id: i64,
+    cx: &mut App,
+) -> Option<(AnyWindowHandle, Entity<ReminderDetailsView>, Reminder)> {
+    let (handle, view) = crate::app_windows::view(&task_id, cx)?;
+    let reminder = cx.try_global::<TaskReminders>()?.0.get(&task_id)?.clone();
+    Some((handle, view, reminder))
+}
 
 /// Show `details` (of `reminder` and its task) in a window of its own, or bring the
 /// task's window to the front if it is already open. `save_task` saves changes to the
@@ -49,47 +55,31 @@ pub fn open(
     save_task: SaveTask,
     cx: &mut App,
 ) {
-    let task_id = reminder.task_id;
-    let windows = &mut cx.default_global::<TaskWindows>().0;
-    windows.retain(|_, opened| opened.view.upgrade().is_some());
-    if let Some(handle) = windows.get(&task_id).map(|opened| opened.handle)
-        && handle
-            .update(cx, |_, window, _| window.activate_window())
-            .is_ok()
-    {
-        return;
-    }
-
-    let options = crate::app_windows::options(
-        crate::app_windows::WindowKind::Task,
-        reminder.task_title.clone(),
-        440.,
-        600.,
-        cx,
-    );
     let details = details.clone();
     let reminder = reminder.clone();
-    crate::app_windows::open_once(
+    crate::app_windows::show(
         crate::app_windows::WindowKind::Task,
-        task_id,
+        reminder.task_id,
+        reminder.task_title.clone(),
         cx,
-        |cx| {
-            gpui_kit::open_window(options, cx, move |_, cx| {
+        |options, cx| {
+            let opening = gpui_kit::open_window(options, cx, move |_, cx| {
                 cx.new(|cx| {
                     let mut view = ReminderDetailsView::new_window();
                     view.set_details(&details, cx);
                     view
                 })
-            })
+            });
+            Some(NewWindow::new(opening, move |_, view, cx| {
+                setup(view, reminder, server, save_task, cx);
+            }))
         },
-        move |handle, view, cx| setup(handle, view, reminder, server, save_task, cx),
         |_, _, _| {},
     );
 }
 
 /// Save what a newly opened window for `reminder`'s task asks, and remember it.
 fn setup(
-    handle: AnyWindowHandle,
     view: &Entity<ReminderDetailsView>,
     reminder: Reminder,
     server: ServerUrl,
@@ -109,14 +99,7 @@ fn setup(
         ReminderDetailsEvent::Close | ReminderDetailsEvent::OpenInWindow { .. } => {}
     })
     .detach();
-    cx.default_global::<TaskWindows>().0.insert(
-        task_id,
-        Opened {
-            handle,
-            view: view.downgrade(),
-            reminder,
-        },
-    );
+    remember(task_id, reminder, cx);
 }
 
 /// Open `task_id`'s page on `server` in the default web browser.
@@ -127,14 +110,8 @@ pub fn open_in_browser(server: &ServerUrl, task_id: i64, cx: &App) {
 /// Show `task`, edited, in its window if one is open: its reminders may have moved, so
 /// the window shows the task's first. `project` names the task's project.
 pub fn replace(task: &Task, project: Option<&str>, cx: &mut App) {
-    let Some(opened) = cx
-        .try_global::<TaskWindows>()
-        .and_then(|windows| windows.0.get(&task.id))
+    let Some((handle, view)) = crate::app_windows::view::<_, ReminderDetailsView>(&task.id, cx)
     else {
-        return;
-    };
-    let handle = opened.handle;
-    let Some(view) = opened.view.upgrade() else {
         return;
     };
     let Some(reminder) = reminders::from_tasks(std::slice::from_ref(task))
@@ -148,42 +125,35 @@ pub fn replace(task: &Task, project: Option<&str>, cx: &mut App) {
     handle
         .update(cx, |_, window, _| window.set_window_title(&task.title))
         .ok();
-    if let Some(opened) = cx.default_global::<TaskWindows>().0.get_mut(&task.id) {
-        opened.reminder = reminder;
-    }
+    remember(task.id, reminder, cx);
 }
 
 /// Show `task` as saved in its window, if one is open. `details` builds the window's
 /// details from its reminder and the saved task.
 pub fn saved(task: &Task, details: impl FnOnce(&Reminder, &Task) -> ReminderDetails, cx: &mut App) {
-    let Some(opened) = cx
-        .try_global::<TaskWindows>()
-        .and_then(|windows| windows.0.get(&task.id))
-    else {
-        return;
-    };
-    let Some(view) = opened.view.upgrade() else {
+    let Some((_, view, reminder)) = opened(task.id, cx) else {
         return;
     };
     let reminder = Reminder {
         task_done: task.done,
         task_favorite: task.is_favorite,
-        ..opened.reminder.clone()
+        ..reminder
     };
     let info = details(&reminder, task);
     view.update(cx, |view, cx| view.set_details(&info, cx));
-    if let Some(opened) = cx.default_global::<TaskWindows>().0.get_mut(&task.id) {
-        opened.reminder = reminder;
-    }
+    remember(task.id, reminder, cx);
+}
+
+/// Rebuild `task_id`'s window's details from `reminder` from now on.
+fn remember(task_id: i64, reminder: Reminder, cx: &mut App) {
+    cx.default_global::<TaskReminders>()
+        .0
+        .insert(task_id, reminder);
 }
 
 /// Show why saving `task_id` failed in its window, if one is open.
 pub fn failed(task_id: i64, message: &str, cx: &mut App) {
-    let Some(view) = cx
-        .try_global::<TaskWindows>()
-        .and_then(|windows| windows.0.get(&task_id))
-        .and_then(|opened| opened.view.upgrade())
-    else {
+    let Some((_, view)) = crate::app_windows::view::<_, ReminderDetailsView>(&task_id, cx) else {
         return;
     };
     let message = message.to_owned();

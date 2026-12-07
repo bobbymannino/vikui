@@ -26,6 +26,7 @@ Vikui: a cross-platform GPUI desktop client for Vikunja (see `README.md`).
 - `crates/autostart`: starts the app at login (or stops), using the system's own setting, no UI.
 - `crates/updater`: checks GitHub releases and installs an update in place, no UI.
 - `crates/table-layout`: a table's column order, widths and sort, kept while shown and saved between runs, no UI.
+- `crates/test-support`: helpers for the UI crates' tests (a dev-dependency only), no UI.
 - `crates/tray`: the tray icon (menu bar on macOS, notification area on Windows, none on Linux) and its menu, built from entries the app gives; no GPUI.
 - UI crates must not depend on each other; wire them together in `crates/vikui`.
 - Shared `version`/`edition` live in root `Cargo.toml` `[workspace.package]`; new crates inherit them.

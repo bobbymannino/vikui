@@ -4,16 +4,11 @@
 //! After a save the main window's projects (and so the Projects menu) and the open
 //! reminders windows reload, so they show the new name, colour or place in the tree.
 
-use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, Global, WeakEntity};
+use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, WeakEntity};
 use project_editor_ui::{ProjectEditorEvent, ProjectEditorView};
 use vikunja::ProjectDraft;
 
-use crate::app_session::{self, SignedIn};
-
-#[derive(Default)]
-struct ProjectEditorWindow(Option<(AnyWindowHandle, WeakEntity<ProjectEditorView>)>);
-
-impl Global for ProjectEditorWindow {}
+use crate::app_session::SignedIn;
 
 /// Open the window, or bring it to the front. Does nothing while signed out.
 pub fn open(cx: &mut App) {
@@ -26,30 +21,13 @@ fn open_then(
     cx: &mut App,
     then: impl FnOnce(AnyWindowHandle, &Entity<ProjectEditorView>, &mut App) + 'static,
 ) {
-    if let Some((handle, view)) = cx.default_global::<ProjectEditorWindow>().0.clone()
-        && let Some(view) = view.upgrade()
-        && handle
-            .update(cx, |_, window, _| window.activate_window())
-            .is_ok()
-    {
-        return then(handle, &view, cx);
-    }
-    let Some(signed_in) = app_session::get(cx) else {
-        return;
-    };
-    let options = crate::app_windows::options(
-        crate::app_windows::WindowKind::ProjectEditor,
-        "Edit Projects",
-        720.,
-        560.,
-        cx,
-    );
-    crate::app_windows::open_once(
+    crate::app_windows::show_signed_in(
         crate::app_windows::WindowKind::ProjectEditor,
         (),
+        "Edit Projects",
         cx,
-        |cx| project_editor_ui::open(options, cx),
-        move |handle, view, cx| setup(handle, view, signed_in, cx),
+        project_editor_ui::open,
+        setup,
         then,
     );
 }
@@ -61,7 +39,6 @@ fn setup(
     signed_in: SignedIn,
     cx: &mut App,
 ) {
-    cx.default_global::<ProjectEditorWindow>().0 = Some((handle, view.downgrade()));
     load(handle, view.downgrade(), signed_in.clone(), cx);
     cx.subscribe(view, move |view, event, cx| {
         let (project_id, draft) = match event {
@@ -174,57 +151,18 @@ fn save(
 
 #[cfg(test)]
 mod tests {
-    use std::rc::Rc;
-    use std::sync::Arc;
 
     use gpui_kit::TestAppContext;
-    use login::{Credentials, Session};
-    use vikunja::{ServerUrl, Token};
 
     use super::*;
-
-    /// Nothing listens on the server's port, so any request fails at once.
-    fn session() -> Arc<Session> {
-        Arc::new(Session::new(Credentials {
-            server: ServerUrl::parse("http://127.0.0.1:9").unwrap(),
-            username: "test".into(),
-            password: "test".into(),
-            token: Token::new("test"),
-            refresh_token: None,
-        }))
-    }
+    use crate::app_session::testing;
 
     #[gpui_kit::test]
     fn opens_one_window_and_only_when_signed_in(cx: &mut TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             project_editor_ui::init(cx);
-            open(cx);
         });
-        cx.run_until_parked();
-        assert!(
-            cx.update(|cx| cx.windows().is_empty()),
-            "signed out: no projects to edit"
-        );
-
-        cx.update(|cx| {
-            app_session::set(session(), Rc::new(|_| {}), cx);
-            open(cx);
-            open(cx);
-        });
-        cx.run_until_parked();
-        let windows = cx.update(|cx| cx.windows());
-        assert_eq!(
-            windows.len(),
-            1,
-            "opening it again while it opens reuses it"
-        );
-        cx.update(open);
-        cx.run_until_parked();
-        assert_eq!(
-            cx.update(|cx| cx.windows()),
-            windows,
-            "opening it again reuses it"
-        );
+        testing::assert_opens_once_signed_in(cx, open);
     }
 }

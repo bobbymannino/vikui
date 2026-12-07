@@ -11,6 +11,7 @@ gpui-kit.workspace = true
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
+test-support.workspace = true
 
 [lints]
 workspace = true

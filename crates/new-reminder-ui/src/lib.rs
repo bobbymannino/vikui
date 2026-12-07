@@ -650,24 +650,7 @@ mod tests {
     use vikunja::Label;
 
     use super::*;
-
-    /// Open a window with `open` and wait until it has.
-    fn open_and_wait<T: 'static>(
-        cx: &mut TestAppContext,
-        open: impl FnOnce(&mut App) -> Task<gpui_kit::Result<T>>,
-    ) -> T {
-        let opening = cx.update(open);
-        cx.run_until_parked();
-        let mut opening = std::pin::pin!(opening);
-        let waker = std::task::Waker::noop();
-        match opening
-            .as_mut()
-            .poll(&mut std::task::Context::from_waker(waker))
-        {
-            std::task::Poll::Ready(opened) => opened.unwrap(),
-            std::task::Poll::Pending => panic!("the window didn't open"),
-        }
-    }
+    use test_support::open_and_wait;
 
     fn now() -> DateTime {
         "2026-11-16T09:30".parse().unwrap()
