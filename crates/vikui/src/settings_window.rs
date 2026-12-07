@@ -103,19 +103,24 @@ pub fn show_theme(cx: &mut App) {
 /// updates if "Check for updates automatically" is on, so an available one is a click away.
 pub fn open(cx: &mut App) {
     let check = crate::app_preferences::get(cx).check_for_updates_on_open;
-    if let Some((opened, true)) = open_view(cx)
-        && check
-    {
-        opened.updates.check(cx);
-    }
+    open_view(cx, move |opened, just_opened, cx| {
+        if just_opened && check {
+            opened.updates.check(cx);
+        }
+    });
 }
 
 /// Open the settings window on its Tray tab.
 pub fn open_tray(cx: &mut App) {
-    open(cx);
-    if let Some(view) = opened(cx).and_then(|opened| opened.view.upgrade()) {
-        view.update(cx, |view, cx| view.set_tab(SettingsTab::Tray, cx));
-    }
+    let check = crate::app_preferences::get(cx).check_for_updates_on_open;
+    open_view(cx, move |opened, just_opened, cx| {
+        if just_opened && check {
+            opened.updates.check(cx);
+        }
+        if let Some(view) = opened.view.upgrade() {
+            view.update(cx, |view, cx| view.set_tab(SettingsTab::Tray, cx));
+        }
+    });
 }
 
 /// Offer the projects and saved filters in the Tray tab, if the window is open, e.g.
@@ -304,10 +309,10 @@ fn changed_start_at_login(action: StartupAction, view: &WeakEntity<SettingsView>
 
 /// Open the settings window on its Updates tab and check for updates.
 pub fn check_for_updates(cx: &mut App) {
-    if let Some((opened, _)) = open_view(cx) {
+    open_view(cx, |opened, _, cx| {
         opened.show_updates(cx);
         opened.updates.check(cx);
-    }
+    });
 }
 
 /// How often to check for updates while the app runs: twice a day.
@@ -376,10 +381,10 @@ fn check_quietly(cx: &mut App) {
                     return;
                 }
                 *offered = Some(version);
-                if let Some((opened, _)) = open_view(cx) {
+                open_view(cx, move |opened, _, cx| {
                     opened.show_updates(cx);
                     opened.updates.found(release, cx);
-                }
+                });
             });
         }
         Ok(None) => log::info!("Vikui is up to date"),
@@ -388,8 +393,9 @@ fn check_quietly(cx: &mut App) {
     .detach();
 }
 
-/// The settings window, and whether it was just opened.
-fn open_view(cx: &mut App) -> Option<(Opened, bool)> {
+/// Bring the settings window to the front, or open it, then `then` it, saying whether
+/// it was just opened.
+fn open_view(cx: &mut App, then: impl FnOnce(Opened, bool, &mut App) + 'static) {
     if let Some(opened) = cx
         .try_global::<SettingsWindow>()
         .and_then(|open| open.0.clone())
@@ -399,7 +405,7 @@ fn open_view(cx: &mut App) -> Option<(Opened, bool)> {
             .update(cx, |_, window, _| window.activate_window())
             .is_ok()
     {
-        return Some((opened, false));
+        return then(opened, false, cx);
     }
     let title = format!("Settings – {}", crate::APP_NAME);
     let options = crate::app_windows::options(
@@ -409,11 +415,25 @@ fn open_view(cx: &mut App) -> Option<(Opened, bool)> {
         560.,
         cx,
     );
+    let check_on_open = crate::app_preferences::get(cx).check_for_updates_on_open;
+    let theme = theme_choices(cx);
+    crate::app_windows::open_once(
+        crate::app_windows::WindowKind::Settings,
+        (),
+        cx,
+        |cx| settings_ui::open(options, about(), check_on_open, theme, cx),
+        setup,
+        move |_, _, cx| {
+            if let Some(opened) = opened(cx) {
+                then(opened, true, cx);
+            }
+        },
+    );
+}
+
+/// Fill in a newly opened settings window and remember it.
+fn setup(handle: AnyWindowHandle, view: &Entity<SettingsView>, cx: &mut App) {
     let preferences = crate::app_preferences::get(cx);
-    let check_on_open = preferences.check_for_updates_on_open;
-    let (handle, view) = settings_ui::open(options, about(), check_on_open, theme_choices(cx), cx)
-        .inspect_err(|err| log::error!("failed to open settings window: {err:#}"))
-        .ok()?;
     let double_click = match preferences.reminder_double_click {
         DoubleClickAction::OpenDetails => settings_ui::DoubleClickAction::OpenDetails,
         DoubleClickAction::Edit => settings_ui::DoubleClickAction::Edit,
@@ -436,15 +456,13 @@ fn open_view(cx: &mut App) -> Option<(Opened, bool)> {
             });
         })
         .ok();
-    crate::app_windows::track(crate::app_windows::WindowKind::Settings, handle, cx);
     start_at_login(view.downgrade(), None, cx);
     let opened = Opened {
         handle,
         view: view.downgrade(),
-        updates: Updates::attach(&view, cx),
+        updates: Updates::attach(view, cx),
     };
-    cx.set_global(SettingsWindow(Some(opened.clone())));
-    Some((opened, true))
+    cx.set_global(SettingsWindow(Some(opened)));
 }
 
 fn new_updater() -> Result<Updater, updater::Error> {

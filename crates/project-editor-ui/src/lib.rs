@@ -26,7 +26,7 @@ use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext as _, Context, Entity, EventEmitter,
     Focusable as _, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
     ParentElement as _, Render, Rgba, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, WindowOptions, div, px,
+    Styled as _, Subscription, Task, Window, WindowOptions, div, px,
 };
 use vikunja::{Project, ProjectDraft};
 
@@ -684,7 +684,7 @@ impl Render for ProjectEditorView {
 pub fn open(
     options: WindowOptions,
     cx: &mut App,
-) -> gpui_kit::Result<(AnyWindowHandle, Entity<ProjectEditorView>)> {
+) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<ProjectEditorView>)>> {
     gpui_kit::open_window(options, cx, |window, cx| {
         cx.new(|cx| ProjectEditorView::new(window, cx))
     })
@@ -699,6 +699,24 @@ mod tests {
     use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 
     use super::*;
+
+    /// Open a window with `open` and wait until it has.
+    fn open_and_wait<T: 'static>(
+        cx: &mut TestAppContext,
+        open: impl FnOnce(&mut App) -> Task<gpui_kit::Result<T>>,
+    ) -> T {
+        let opening = cx.update(open);
+        cx.run_until_parked();
+        let mut opening = std::pin::pin!(opening);
+        let waker = std::task::Waker::noop();
+        match opening
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(waker))
+        {
+            std::task::Poll::Ready(opened) => opened.unwrap(),
+            std::task::Poll::Pending => panic!("the window didn't open"),
+        }
+    }
 
     type Events = Rc<RefCell<Vec<ProjectEditorEvent>>>;
 
@@ -726,10 +744,10 @@ mod tests {
     }
 
     fn opened(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<ProjectEditorView>, Events) {
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             init(cx);
-            open(WindowOptions::default(), cx).unwrap()
+            open(WindowOptions::default(), cx)
         });
         let events: Events = Rc::default();
         cx.update(|cx| {
@@ -904,10 +922,10 @@ mod tests {
 
     #[gpui_kit::test]
     fn shows_a_project_asked_for_before_or_after_loading(cx: &mut TestAppContext) {
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             init(cx);
-            open(WindowOptions::default(), cx).unwrap()
+            open(WindowOptions::default(), cx)
         });
         cx.update_window(handle, |_, window, cx| {
             view.update(cx, |view, cx| view.show_project(2, window, cx));

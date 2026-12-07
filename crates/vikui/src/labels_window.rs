@@ -3,7 +3,7 @@
 //!
 //! After a save, open reminders windows reload so they show the new name and colour.
 
-use gpui_kit::{AnyWindowHandle, App, AppContext as _, Global, WeakEntity};
+use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, Global, WeakEntity};
 use labels_ui::{LabelsEvent, LabelsView};
 use vikunja::LabelDraft;
 
@@ -34,14 +34,21 @@ pub fn open(cx: &mut App) {
         480.,
         cx,
     );
-    let (handle, view) = match labels_ui::open(options, cx) {
-        Ok(opened) => opened,
-        Err(err) => return log::error!("failed to open labels window: {err:#}"),
-    };
-    crate::app_windows::track(crate::app_windows::WindowKind::Labels, handle, cx);
+    crate::app_windows::open_once(
+        crate::app_windows::WindowKind::Labels,
+        (),
+        cx,
+        |cx| labels_ui::open(options, cx),
+        move |handle, view, cx| setup(handle, view, signed_in, cx),
+        |_, _, _| {},
+    );
+}
+
+/// Load the labels into a newly opened window and save what it reports.
+fn setup(handle: AnyWindowHandle, view: &Entity<LabelsView>, signed_in: SignedIn, cx: &mut App) {
     cx.default_global::<LabelsWindow>().0 = Some((handle, view.downgrade()));
     load(handle, view.downgrade(), signed_in.clone(), cx);
-    cx.subscribe(&view, move |view, event, cx| {
+    cx.subscribe(view, move |view, event, cx| {
         let (label_id, draft) = match event {
             LabelsEvent::Create(draft) => (None, draft.clone()),
             LabelsEvent::Update { label_id, draft } => (Some(*label_id), draft.clone()),
@@ -143,7 +150,7 @@ mod tests {
 
     use super::*;
 
-    /// Background work never runs (the test doesn't park), so nothing is requested.
+    /// Nothing listens on the server's port, so any request fails at once.
     fn session() -> Arc<Session> {
         Arc::new(Session::new(Credentials {
             server: ServerUrl::parse("http://127.0.0.1:9").unwrap(),
@@ -160,12 +167,31 @@ mod tests {
             gpui_kit::init(cx);
             labels_ui::init(cx);
             open(cx);
-            assert!(cx.windows().is_empty(), "signed out: no labels to show");
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.update(|cx| cx.windows().is_empty()),
+            "signed out: no labels to show"
+        );
 
+        cx.update(|cx| {
             app_session::set(session(), Rc::new(|_| {}), cx);
             open(cx);
             open(cx);
-            assert_eq!(cx.windows().len(), 1, "opening it again reuses it");
         });
+        cx.run_until_parked();
+        let windows = cx.update(|cx| cx.windows());
+        assert_eq!(
+            windows.len(),
+            1,
+            "opening it again while it opens reuses it"
+        );
+        cx.update(open);
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|cx| cx.windows()),
+            windows,
+            "opening it again reuses it"
+        );
     }
 }

@@ -133,13 +133,12 @@ mod tests {
 
     #[gpui_kit::test]
     fn mod_w_closes_the_window_it_is_pressed_in(cx: &mut TestAppContext) {
-        let handle = cx.update(|cx| {
+        let handle = crate::app_windows::open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             init(cx);
             gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Blank))
-                .unwrap()
-                .0
-        });
+        })
+        .0;
         cx.update_window(handle, |_, window, cx| {
             window.activate_window();
             window.key_down("secondary-w", false, cx);
@@ -173,7 +172,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn mod_r_refreshes_with_focus_in_a_nested_context(cx: &mut TestAppContext) {
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = crate::app_windows::open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             init(cx);
             reminders_ui::init(cx);
@@ -183,7 +182,6 @@ mod tests {
                     refreshed: false,
                 })
             })
-            .unwrap()
         });
         cx.update_window(handle, |_, window, cx| {
             window.activate_window();

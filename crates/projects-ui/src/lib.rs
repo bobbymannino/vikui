@@ -372,6 +372,24 @@ mod tests {
 
     use super::*;
 
+    /// Open a window with `open` and wait until it has.
+    fn open_and_wait<T: 'static>(
+        cx: &mut TestAppContext,
+        open: impl FnOnce(&mut App) -> Task<gpui_kit::Result<T>>,
+    ) -> T {
+        let opening = cx.update(open);
+        cx.run_until_parked();
+        let mut opening = std::pin::pin!(opening);
+        let waker = std::task::Waker::noop();
+        match opening
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(waker))
+        {
+            std::task::Poll::Ready(opened) => opened.unwrap(),
+            std::task::Poll::Pending => panic!("the window didn't open"),
+        }
+    }
+
     fn project(id: i64, title: &str) -> Project {
         Project {
             id,
@@ -386,7 +404,7 @@ mod tests {
     }
 
     fn open_projects(cx: &mut TestAppContext, load: LoadProjects) -> AnyWindowHandle {
-        cx.update(|cx| {
+        let (handle, _) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             init(cx);
             let options = WindowOptions {
@@ -396,12 +414,11 @@ mod tests {
                 })),
                 ..Default::default()
             };
-            let (handle, _) = gpui_kit::open_window(options, cx, |window, cx| {
+            gpui_kit::open_window(options, cx, |window, cx| {
                 cx.new(|cx| ProjectsView::new(load, window, cx))
             })
-            .unwrap();
-            handle
-        })
+        });
+        handle
     }
 
     #[test]
@@ -444,13 +461,12 @@ mod tests {
     #[gpui_kit::test]
     async fn restores_and_reports_the_table_layout(cx: &mut TestAppContext) {
         let load: LoadProjects = Arc::new(|| Ok(vec![project(1, "Work"), project(2, "Home")]));
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             init(cx);
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
                 cx.new(|cx| ProjectsView::new(load, window, cx))
             })
-            .unwrap()
         });
         let layouts = Rc::new(std::cell::RefCell::new(Vec::new()));
         cx.update(|cx| {
@@ -566,18 +582,18 @@ mod tests {
     fn rejected_session_emits_session_expired(cx: &mut TestAppContext) {
         let events = Rc::new(std::cell::RefCell::new(Vec::new()));
         let seen = Rc::clone(&events);
-        cx.update(|cx| {
+        open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             init(cx);
             let load: LoadProjects = Arc::new(|| Err(vikunja::Error::Unauthorized));
-            let (_, view) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| ProjectsView::new(load, window, cx))
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                let view = cx.new(|cx| ProjectsView::new(load, window, cx));
+                cx.subscribe(&view, move |_, event: &ProjectsEvent, _| {
+                    seen.borrow_mut().push(event.clone());
+                })
+                .detach();
+                view
             })
-            .unwrap();
-            cx.subscribe(&view, move |_, event: &ProjectsEvent, _| {
-                seen.borrow_mut().push(event.clone());
-            })
-            .detach();
         });
         cx.run_until_parked();
         assert_eq!(*events.borrow(), [ProjectsEvent::SessionExpired]);
@@ -587,20 +603,18 @@ mod tests {
     async fn enter_opens_the_selected_project(cx: &mut TestAppContext) {
         let events = Rc::new(std::cell::RefCell::new(Vec::new()));
         let seen = Rc::clone(&events);
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             init(cx);
             let load: LoadProjects = Arc::new(|| Ok(vec![project(1, "Work"), project(2, "Home")]));
-            let (handle, view) =
-                gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                    cx.new(|cx| ProjectsView::new(load, window, cx))
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                let view = cx.new(|cx| ProjectsView::new(load, window, cx));
+                cx.subscribe(&view, move |_, event: &ProjectsEvent, _| {
+                    seen.borrow_mut().push(event.clone());
                 })
-                .unwrap();
-            cx.subscribe(&view, move |_, event: &ProjectsEvent, _| {
-                seen.borrow_mut().push(event.clone());
+                .detach();
+                view
             })
-            .detach();
-            (handle, view)
         });
         cx.wait_for(handle, Duration::from_secs(5), |window, _| {
             window.try_find_by_label("Home").is_some()
@@ -630,23 +644,21 @@ mod tests {
     async fn mod_e_asks_to_edit_the_selected_project_or_filter(cx: &mut TestAppContext) {
         let events = Rc::new(std::cell::RefCell::new(Vec::new()));
         let seen = Rc::clone(&events);
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             init(cx);
             let load: LoadProjects =
                 Arc::new(|| Ok(vec![project(1, "Work"), project(-3, "Due this week")]));
-            let (handle, view) =
-                gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                    cx.new(|cx| ProjectsView::new(load, window, cx))
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                let view = cx.new(|cx| ProjectsView::new(load, window, cx));
+                cx.subscribe(&view, move |_, event: &ProjectsEvent, _| {
+                    if !matches!(event, ProjectsEvent::Loaded(_)) {
+                        seen.borrow_mut().push(event.clone());
+                    }
                 })
-                .unwrap();
-            cx.subscribe(&view, move |_, event: &ProjectsEvent, _| {
-                if !matches!(event, ProjectsEvent::Loaded(_)) {
-                    seen.borrow_mut().push(event.clone());
-                }
+                .detach();
+                view
             })
-            .detach();
-            (handle, view)
         });
         cx.wait_for(handle, Duration::from_secs(5), |window, _| {
             window.try_find_by_label("Work").is_some()
@@ -675,21 +687,19 @@ mod tests {
     async fn enter_opens_a_saved_filter(cx: &mut TestAppContext) {
         let events = Rc::new(std::cell::RefCell::new(Vec::new()));
         let seen = Rc::clone(&events);
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             init(cx);
             let load: LoadProjects =
                 Arc::new(|| Ok(vec![project(1, "Work"), project(-3, "Due this week")]));
-            let (handle, view) =
-                gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                    cx.new(|cx| ProjectsView::new(load, window, cx))
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                let view = cx.new(|cx| ProjectsView::new(load, window, cx));
+                cx.subscribe(&view, move |_, event: &ProjectsEvent, _| {
+                    seen.borrow_mut().push(event.clone());
                 })
-                .unwrap();
-            cx.subscribe(&view, move |_, event: &ProjectsEvent, _| {
-                seen.borrow_mut().push(event.clone());
+                .detach();
+                view
             })
-            .detach();
-            (handle, view)
         });
         cx.wait_for(handle, Duration::from_secs(5), |window, _| {
             window.try_find_by_label("Saved filter").is_some()

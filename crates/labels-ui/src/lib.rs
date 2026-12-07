@@ -20,7 +20,7 @@ use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext as _, Context, Entity, EventEmitter,
     Focusable as _, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
     ParentElement as _, Render, Rgba, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, WindowOptions, div, px,
+    Styled as _, Subscription, Task, Window, WindowOptions, div, px,
 };
 use vikunja::{Label, LabelDraft};
 
@@ -501,7 +501,7 @@ impl Render for LabelsView {
 pub fn open(
     options: WindowOptions,
     cx: &mut App,
-) -> gpui_kit::Result<(AnyWindowHandle, Entity<LabelsView>)> {
+) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<LabelsView>)>> {
     gpui_kit::open_window(options, cx, |window, cx| {
         cx.new(|cx| LabelsView::new(window, cx))
     })
@@ -516,6 +516,24 @@ mod tests {
     use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 
     use super::*;
+
+    /// Open a window with `open` and wait until it has.
+    fn open_and_wait<T: 'static>(
+        cx: &mut TestAppContext,
+        open: impl FnOnce(&mut App) -> Task<gpui_kit::Result<T>>,
+    ) -> T {
+        let opening = cx.update(open);
+        cx.run_until_parked();
+        let mut opening = std::pin::pin!(opening);
+        let waker = std::task::Waker::noop();
+        match opening
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(waker))
+        {
+            std::task::Poll::Ready(opened) => opened.unwrap(),
+            std::task::Poll::Pending => panic!("the window didn't open"),
+        }
+    }
 
     fn label(id: i64, title: &str, hex_color: &str) -> Label {
         Label {
@@ -532,10 +550,10 @@ mod tests {
         Entity<LabelsView>,
         Rc<RefCell<Vec<LabelsEvent>>>,
     ) {
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             init(cx);
-            open(WindowOptions::default(), cx).unwrap()
+            open(WindowOptions::default(), cx)
         });
         let events = Rc::new(RefCell::new(Vec::new()));
         cx.update(|cx| {

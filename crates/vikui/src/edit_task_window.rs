@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use gpui_kit::{AnyWindowHandle, App, AppContext as _, Global, WeakEntity};
+use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, Global, WeakEntity};
 use jiff::tz::TimeZone;
 use new_reminder::{Draft, Edit, Options};
 use new_reminder_ui::{NewReminderEvent, NewReminderView};
@@ -53,11 +53,24 @@ pub fn open(task_id: i64, cx: &mut App) {
         684.,
         cx,
     );
-    let (handle, view) = match new_reminder_ui::open_edit(options, cx) {
-        Ok(opened) => opened,
-        Err(err) => return log::error!("failed to open edit task window: {err:#}"),
-    };
-    crate::app_windows::track(crate::app_windows::WindowKind::EditTask, handle, cx);
+    crate::app_windows::open_once(
+        crate::app_windows::WindowKind::EditTask,
+        task_id,
+        cx,
+        |cx| new_reminder_ui::open_edit(options, cx),
+        move |handle, view, cx| setup(task_id, handle, view, signed_in, cx),
+        |_, _, _| {},
+    );
+}
+
+/// Load `task_id` into a newly opened window and save what it reports.
+fn setup(
+    task_id: i64,
+    handle: AnyWindowHandle,
+    view: &Entity<NewReminderView>,
+    signed_in: SignedIn,
+    cx: &mut App,
+) {
     cx.default_global::<EditWindows>()
         .0
         .insert(task_id, (handle, view.downgrade()));
@@ -70,7 +83,7 @@ pub fn open(task_id: i64, cx: &mut App) {
         signed_in.clone(),
         cx,
     );
-    cx.subscribe(&view, move |view, event, cx| match event {
+    cx.subscribe(view, move |view, event, cx| match event {
         NewReminderEvent::Cancel => close(handle, cx),
         NewReminderEvent::Save(draft) => {
             save(
@@ -224,7 +237,7 @@ mod tests {
 
     use super::*;
 
-    /// Background work never runs (the test doesn't park), so nothing is requested.
+    /// Nothing listens on the server's port, so any request fails at once.
     fn session() -> Arc<Session> {
         Arc::new(Session::new(Credentials {
             server: ServerUrl::parse("http://127.0.0.1:9").unwrap(),
@@ -241,18 +254,33 @@ mod tests {
             gpui_kit::init(cx);
             new_reminder_ui::init(cx);
             open(7, cx);
-            assert!(cx.windows().is_empty(), "signed out: nothing to edit");
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.update(|cx| cx.windows().is_empty()),
+            "signed out: nothing to edit"
+        );
 
+        cx.update(|cx| {
             app_session::set(session(), Rc::new(|_| {}), cx);
             open(7, cx);
             open(7, cx);
-            assert_eq!(
-                cx.windows().len(),
-                1,
-                "opening the same task again reuses it"
-            );
-            open(8, cx);
-            assert_eq!(cx.windows().len(), 2, "each task gets its own window");
         });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|cx| cx.windows().len()),
+            1,
+            "opening the same task again while it opens reuses it"
+        );
+        cx.update(|cx| {
+            open(7, cx);
+            open(8, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|cx| cx.windows().len()),
+            2,
+            "each task gets its own window, once"
+        );
     }
 }

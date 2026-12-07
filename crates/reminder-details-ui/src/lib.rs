@@ -538,6 +538,24 @@ mod tests {
 
     use super::*;
 
+    /// Open a window with `open` and wait until it has.
+    fn open_and_wait<T: 'static>(
+        cx: &mut TestAppContext,
+        open: impl FnOnce(&mut App) -> gpui_kit::Task<gpui_kit::Result<T>>,
+    ) -> T {
+        let opening = cx.update(open);
+        cx.run_until_parked();
+        let mut opening = std::pin::pin!(opening);
+        let waker = std::task::Waker::noop();
+        match opening
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(waker))
+        {
+            std::task::Poll::Ready(opened) => opened.unwrap(),
+            std::task::Poll::Pending => panic!("the window didn't open"),
+        }
+    }
+
     fn ts(value: &str) -> Timestamp {
         value.parse().unwrap()
     }
@@ -627,7 +645,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn shows_details_and_asks_to_close(cx: &mut TestAppContext) {
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
@@ -643,7 +661,6 @@ mod tests {
                     view
                 })
             })
-            .unwrap()
         });
         let closed = std::rc::Rc::new(std::cell::Cell::new(false));
         cx.update(|cx| {
@@ -671,7 +688,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn stars_the_task(cx: &mut TestAppContext) {
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
                 cx.new(|cx| {
@@ -680,7 +697,6 @@ mod tests {
                     view
                 })
             })
-            .unwrap()
         });
         let requests = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         cx.update(|cx| {
@@ -736,7 +752,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn marks_the_task_complete(cx: &mut TestAppContext) {
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
                 cx.new(|cx| {
@@ -745,7 +761,6 @@ mod tests {
                     view
                 })
             })
-            .unwrap()
         });
         let requests = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         cx.update(|cx| {
@@ -803,16 +818,15 @@ mod tests {
     #[gpui_kit::test]
     fn opens_the_task_in_a_window_of_its_own(cx: &mut TestAppContext) {
         let open_view = |cx: &mut TestAppContext, build: fn() -> ReminderDetailsView| {
-            cx.update(|cx| {
+            open_and_wait(cx, |cx| {
                 gpui_kit::init(cx);
-                gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+                gpui_kit::open_window(WindowOptions::default(), cx, move |_, cx| {
                     cx.new(|cx| {
                         let mut view = build();
                         view.set_details(&details(&task()), cx);
                         view
                     })
                 })
-                .unwrap()
             })
         };
         let (handle, view) = open_view(cx, ReminderDetailsView::new);

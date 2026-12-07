@@ -290,6 +290,24 @@ mod tests {
 
     use super::*;
 
+    /// Open a window with `open` and wait until it has.
+    fn open_and_wait<T: 'static>(
+        cx: &mut TestAppContext,
+        open: impl FnOnce(&mut gpui_kit::App) -> gpui_kit::Task<gpui_kit::Result<T>>,
+    ) -> T {
+        let opening = cx.update(open);
+        cx.run_until_parked();
+        let mut opening = std::pin::pin!(opening);
+        let waker = std::task::Waker::noop();
+        match opening
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(waker))
+        {
+            std::task::Poll::Ready(opened) => opened.unwrap(),
+            std::task::Poll::Pending => panic!("the window didn't open"),
+        }
+    }
+
     #[test]
     fn offers_the_saved_limit_among_the_usual_ones() {
         let titles = |saved| -> Vec<SharedString> {
@@ -308,12 +326,11 @@ mod tests {
 
     #[gpui_kit::test]
     fn reports_every_change(cx: &mut TestAppContext) {
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
                 cx.new(|cx| TraySettingsView::new(TraySettings::default(), window, cx))
             })
-            .unwrap()
         });
         let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         cx.update(|cx| {

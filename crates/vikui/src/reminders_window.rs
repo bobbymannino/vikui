@@ -104,23 +104,25 @@ pub fn open(
         560.,
         cx,
     );
-    let (handle, view) = match reminders_ui::open(options, title, None, cx) {
-        Ok(opened) => opened,
-        Err(err) => {
-            log::error!("failed to open reminders window: {err:#}");
-            return;
-        }
-    };
-    crate::app_windows::track(crate::app_windows::WindowKind::Reminders, handle, cx);
-    let opened = fill(
-        handle,
-        &view,
-        source,
-        session,
-        Rc::new(on_session_expired),
+    let source = source.clone();
+    crate::app_windows::open_once(
+        crate::app_windows::WindowKind::Reminders,
+        source.clone(),
         cx,
+        |cx| reminders_ui::open(options, title, None, cx),
+        move |handle, view, cx| {
+            let opened = fill(
+                handle,
+                view,
+                &source,
+                session,
+                Rc::new(on_session_expired),
+                cx,
+            );
+            cx.default_global::<RemindersWindow>().browse.push(opened);
+        },
+        |_, _, _| {},
     );
-    cx.default_global::<RemindersWindow>().browse.push(opened);
 }
 
 /// Bring the search window forward with the cursor in its search field, opening it
@@ -129,14 +131,7 @@ pub fn show_search(cx: &mut App) {
     // Deferred: a key binding's action runs while GPUI is still updating the window it
     // was pressed in, and bringing a window to the front from inside would fail.
     cx.defer(|cx| {
-        if open_search_view(cx).is_none() {
-            let Some(signed_in) = crate::app_session::get(cx) else {
-                return;
-            };
-            let expire = signed_in.on_session_expired;
-            open_search("", signed_in.session, move |cx| expire(cx), cx);
-        }
-        if let Some((handle, view)) = open_search_view(cx) {
+        let focus = |handle: AnyWindowHandle, view: &Entity<RemindersView>, cx: &mut App| {
             handle
                 .update(cx, |_, window, cx| {
                     window.activate_window();
@@ -144,7 +139,20 @@ pub fn show_search(cx: &mut App) {
                 })
                 .inspect_err(|err| log::warn!("couldn't focus the search window: {err:#}"))
                 .ok();
+        };
+        if let Some((handle, view)) = open_search_view(cx) {
+            return focus(handle, &view, cx);
         }
+        let Some(signed_in) = crate::app_session::get(cx) else {
+            return;
+        };
+        search_then(
+            None,
+            signed_in.session,
+            signed_in.on_session_expired,
+            focus,
+            cx,
+        );
     });
 }
 
@@ -194,7 +202,24 @@ pub fn open_search(
     on_session_expired: impl Fn(&mut App) + 'static,
     cx: &mut App,
 ) {
-    let source = Source::Search(text.to_owned());
+    search_then(
+        Some(text),
+        session,
+        Rc::new(on_session_expired),
+        |_, _, _| {},
+        cx,
+    );
+}
+
+/// Bring the search window forward, searching for `text` if given, or open it doing so
+/// (empty without `text`); then `then` it.
+fn search_then(
+    text: Option<&str>,
+    session: Arc<Session>,
+    on_session_expired: OnSessionExpired,
+    then: impl FnOnce(AnyWindowHandle, &Entity<RemindersView>, &mut App) + 'static,
+    cx: &mut App,
+) {
     let open = cx
         .default_global::<RemindersWindow>()
         .search
@@ -205,15 +230,21 @@ pub fn open_search(
         && let Some(view) = view.upgrade()
         && handle
             .update(cx, |_, window, cx| {
-                view.update(cx, |view, cx| view.set_server_search(text, window, cx));
+                if let Some(text) = text {
+                    view.update(cx, |view, cx| view.set_server_search(text, window, cx));
+                }
                 window.activate_window();
             })
             .is_ok()
     {
-        load.search(source, cx);
-        return;
+        if let Some(text) = text {
+            load.search(Source::Search(text.to_owned()), cx);
+        }
+        return then(handle, &view, cx);
     }
 
+    let text = text.map(str::to_owned);
+    let source = Source::Search(text.clone().unwrap_or_default());
     let options = crate::app_windows::options(
         crate::app_windows::WindowKind::Search,
         source.title(),
@@ -221,30 +252,42 @@ pub fn open_search(
         560.,
         cx,
     );
-    let (handle, view) = match reminders_ui::open_search(options, text, cx) {
-        Ok(opened) => opened,
-        Err(err) => {
-            log::error!("failed to open search window: {err:#}");
-            return;
-        }
-    };
-    crate::app_windows::track(crate::app_windows::WindowKind::Search, handle, cx);
-    let opened = fill(
-        handle,
-        &view,
-        &source,
-        session,
-        Rc::new(on_session_expired),
+    let opening_text = text.clone().unwrap_or_default();
+    crate::app_windows::open_once(
+        crate::app_windows::WindowKind::Search,
+        (),
         cx,
+        move |cx| reminders_ui::open_search(options, &opening_text, cx),
+        move |handle, view, cx| {
+            let opened = fill(handle, view, &source, session, on_session_expired, cx);
+            let load = Rc::clone(&opened.load);
+            cx.default_global::<RemindersWindow>().search = Some(opened);
+            cx.subscribe(view, move |_, event, cx| {
+                if let RemindersEvent::Search(text) = event {
+                    load.search(Source::Search(text.to_string()), cx);
+                }
+            })
+            .detach();
+        },
+        move |handle, view, cx| {
+            // Asked for another search while the window opened: show the latest.
+            if let Some(text) = text
+                && let Some(load) = cx
+                    .try_global::<RemindersWindow>()
+                    .and_then(|open| open.search.as_ref())
+                    .map(|opened| Rc::clone(&opened.load))
+                && *load.source.borrow() != Source::Search(text.clone())
+            {
+                handle
+                    .update(cx, |_, window, cx| {
+                        view.update(cx, |view, cx| view.set_server_search(&text, window, cx));
+                    })
+                    .ok();
+                load.search(Source::Search(text), cx);
+            }
+            then(handle, view, cx);
+        },
     );
-    let load = Rc::clone(&opened.load);
-    cx.default_global::<RemindersWindow>().search = Some(opened);
-    cx.subscribe(&view, move |_, event, cx| {
-        if let RemindersEvent::Search(text) = event {
-            load.search(Source::Search(text.to_string()), cx);
-        }
-    })
-    .detach();
 }
 
 /// Load `source` into a newly opened window, and wire up its details panel, refresh,
@@ -702,7 +745,7 @@ mod tests {
         }
     }
 
-    /// Background work never runs (the test doesn't park), so nothing is requested.
+    /// Nothing listens on the server's port, so any request fails at once.
     fn session() -> Arc<Session> {
         Arc::new(Session::new(Credentials {
             server: ServerUrl::parse("http://127.0.0.1:9").unwrap(),
@@ -725,6 +768,7 @@ mod tests {
         let open_source = |source: Source, cx: &mut TestAppContext| {
             let session = Arc::clone(&session);
             cx.update(|cx| open(&source, session, |_| {}, cx));
+            cx.run_until_parked();
         };
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -769,6 +813,7 @@ mod tests {
             open(&Source::Favorites, Arc::clone(&session), |_| {}, cx);
             open(&Source::Favorites, Arc::clone(&session), |_| {}, cx);
         });
+        cx.run_until_parked();
         let (windows, sources) = state(cx);
         assert_eq!(
             windows.len(),
@@ -787,6 +832,7 @@ mod tests {
             open(&project(1, "Home"), Arc::clone(&session), |_| {}, cx);
             open_search("rent", Arc::clone(&session), |_| {}, cx);
         });
+        cx.run_until_parked();
         let search_source = |cx: &mut TestAppContext| {
             cx.update(|cx| {
                 cx.try_global::<RemindersWindow>()
@@ -800,6 +846,7 @@ mod tests {
         assert_eq!(search_source(cx), Some(Source::Search("rent".into())));
 
         cx.update(|cx| open_search("car", Arc::clone(&session), |_| {}, cx));
+        cx.run_until_parked();
         let (again, _) = state(cx);
         assert_eq!(again, windows, "searching again reuses the search window");
         assert_eq!(search_source(cx), Some(Source::Search("car".into())));

@@ -30,7 +30,8 @@ use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext as _, Context, Entity, EventEmitter,
     Focusable as _, FontWeight, InteractiveElement as _, IntoElement, KeyBinding,
     KeyBindingContextPredicate, ParentElement as _, Render, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, WindowOptions, div, px,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, WindowOptions, div,
+    px,
 };
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
@@ -422,10 +423,15 @@ impl NewReminderView {
                     .child("Notes"),
             )
             .child(
-                Textarea::new(&self.body)
-                    .flex_1()
-                    .min_h(px(NOTES_MIN_HEIGHT))
-                    .aria_label("Notes"),
+                // The box takes its height from the room left; the textarea fills it from
+                // an absolutely placed layer, which gives the textarea a definite height
+                // for its editor to fill.
+                div().relative().flex_1().min_h(px(NOTES_MIN_HEIGHT)).child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .child(Textarea::new(&self.body).size_full().aria_label("Notes")),
+                ),
             )
             .child(
                 div()
@@ -617,7 +623,7 @@ impl Render for NewReminderView {
 pub fn open_edit(
     options: WindowOptions,
     cx: &mut App,
-) -> gpui_kit::Result<(AnyWindowHandle, Entity<NewReminderView>)> {
+) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<NewReminderView>)>> {
     gpui_kit::open_window(options, cx, |window, cx| {
         cx.new(|cx| NewReminderView::edit(window, cx))
     })
@@ -628,8 +634,8 @@ pub fn open(
     options: WindowOptions,
     now: DateTime,
     cx: &mut App,
-) -> gpui_kit::Result<(AnyWindowHandle, Entity<NewReminderView>)> {
-    gpui_kit::open_window(options, cx, |window, cx| {
+) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<NewReminderView>)>> {
+    gpui_kit::open_window(options, cx, move |window, cx| {
         cx.new(|cx| NewReminderView::new(now, window, cx))
     })
 }
@@ -644,6 +650,24 @@ mod tests {
     use vikunja::Label;
 
     use super::*;
+
+    /// Open a window with `open` and wait until it has.
+    fn open_and_wait<T: 'static>(
+        cx: &mut TestAppContext,
+        open: impl FnOnce(&mut App) -> Task<gpui_kit::Result<T>>,
+    ) -> T {
+        let opening = cx.update(open);
+        cx.run_until_parked();
+        let mut opening = std::pin::pin!(opening);
+        let waker = std::task::Waker::noop();
+        match opening
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(waker))
+        {
+            std::task::Poll::Ready(opened) => opened.unwrap(),
+            std::task::Poll::Pending => panic!("the window didn't open"),
+        }
+    }
 
     fn now() -> DateTime {
         "2026-11-16T09:30".parse().unwrap()
@@ -679,10 +703,10 @@ mod tests {
 
     #[gpui_kit::test]
     fn creates_a_reminder_with_defaults_and_chosen_labels(cx: &mut TestAppContext) {
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             init(cx);
-            open(WindowOptions::default(), now(), cx).unwrap()
+            open(WindowOptions::default(), now(), cx)
         });
         let events = Rc::new(RefCell::new(Vec::new()));
         cx.update(|cx| {
@@ -768,14 +792,14 @@ mod tests {
         });
         // The notes, the last field's (the favourite switch) and create button's bounds, and the window's height.
         let layout = |cx: &mut TestAppContext, height: f32| {
-            let (handle, view) = cx.update(|cx| {
+            let (handle, view) = open_and_wait(cx, |cx| {
                 let bounds =
                     gpui_kit::Bounds::centered(None, gpui_kit::size(px(520.), px(height)), cx);
                 let options = WindowOptions {
                     window_bounds: Some(gpui_kit::WindowBounds::Windowed(bounds)),
                     ..WindowOptions::default()
                 };
-                open(options, now(), cx).unwrap()
+                open(options, now(), cx)
             });
             cx.update_window(handle, |_, window, cx| {
                 view.update(cx, |view, cx| view.set_options(&options(), window, cx));
@@ -810,10 +834,10 @@ mod tests {
 
     #[gpui_kit::test]
     fn escape_cancels(cx: &mut TestAppContext) {
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             init(cx);
-            open(WindowOptions::default(), now(), cx).unwrap()
+            open(WindowOptions::default(), now(), cx)
         });
         let cancelled = Rc::new(RefCell::new(false));
         cx.update(|cx| {
@@ -834,10 +858,10 @@ mod tests {
 
     #[gpui_kit::test]
     fn enter_in_notes_adds_a_line_instead_of_creating(cx: &mut TestAppContext) {
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             init(cx);
-            open(WindowOptions::default(), now(), cx).unwrap()
+            open(WindowOptions::default(), now(), cx)
         });
         let created = Rc::new(RefCell::new(false));
         cx.update(|cx| {
@@ -868,10 +892,10 @@ mod tests {
 
     #[gpui_kit::test]
     fn edits_a_task_and_keeps_what_it_cannot_offer(cx: &mut TestAppContext) {
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             init(cx);
-            open_edit(WindowOptions::default(), cx).unwrap()
+            open_edit(WindowOptions::default(), cx)
         });
         let saved = Rc::new(RefCell::new(Vec::new()));
         cx.update(|cx| {

@@ -9,7 +9,7 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, v_fl
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, WindowOptions, div, prelude::FluentBuilder as _, px,
+    Styled as _, Subscription, Task, Window, WindowOptions, div, prelude::FluentBuilder as _, px,
 };
 use login::{Credentials, SignIn};
 use vikunja::ServerUrl;
@@ -309,12 +309,12 @@ pub fn open(
     prompt: Prompt,
     cx: &mut App,
     on_signed_in: impl FnOnce(Credentials, &mut App) + 'static,
-) -> gpui_kit::Result<AnyWindowHandle> {
+) -> Task<gpui_kit::Result<AnyWindowHandle>> {
     let on_signed_in: OnSignedIn = Box::new(on_signed_in);
-    let (handle, _) = gpui_kit::open_window(options, cx, |window, cx| {
+    let opened = gpui_kit::open_window(options, cx, |window, cx| {
         cx.new(|cx| LoginWindow::new(prompt, on_signed_in, window, cx))
-    })?;
-    Ok(handle)
+    });
+    cx.spawn(async move |_| opened.await.map(|(handle, _)| handle))
 }
 
 #[cfg(test)]
@@ -324,16 +324,34 @@ mod tests {
 
     use super::*;
 
+    /// Open a window with `open` and wait until it has.
+    fn open_and_wait<T: 'static>(
+        cx: &mut TestAppContext,
+        open: impl FnOnce(&mut App) -> Task<gpui_kit::Result<T>>,
+    ) -> T {
+        let opening = cx.update(open);
+        cx.run_until_parked();
+        let mut opening = std::pin::pin!(opening);
+        let waker = std::task::Waker::noop();
+        match opening
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(waker))
+        {
+            std::task::Poll::Ready(opened) => opened.unwrap(),
+            std::task::Poll::Pending => panic!("the window didn't open"),
+        }
+    }
+
     #[gpui_kit::test]
     fn expired_session_prompt_shows_notice_and_prefills(cx: &mut TestAppContext) {
-        let handle = cx.update(|cx| {
+        let handle = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             let prompt = Prompt {
                 notice: Some("Your session has expired.".into()),
                 server: Some("https://tasks.example.com".into()),
                 username: Some("ana".into()),
             };
-            open(WindowOptions::default(), prompt, cx, |_, _| {}).unwrap()
+            open(WindowOptions::default(), prompt, cx, |_, _| {})
         });
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);

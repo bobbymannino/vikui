@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use gpui_kit::{AnyWindowHandle, App, AppContext as _, Global, WeakEntity};
+use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, Global, WeakEntity};
 use reminder_details::ReminderDetails;
 use reminder_details_ui::{ReminderDetailsEvent, ReminderDetailsView};
 use reminders::Reminder;
@@ -67,19 +67,37 @@ pub fn open(
         600.,
         cx,
     );
-    let opened = gpui_kit::open_window(options, cx, |_, cx| {
-        cx.new(|cx| {
-            let mut view = ReminderDetailsView::new_window();
-            view.set_details(details, cx);
-            view
-        })
-    });
-    let (handle, view) = match opened {
-        Ok(opened) => opened,
-        Err(err) => return log::error!("failed to open task window: {err:#}"),
-    };
-    crate::app_windows::track(crate::app_windows::WindowKind::Task, handle, cx);
-    cx.subscribe(&view, move |_, event, cx| match *event {
+    let details = details.clone();
+    let reminder = reminder.clone();
+    crate::app_windows::open_once(
+        crate::app_windows::WindowKind::Task,
+        task_id,
+        cx,
+        |cx| {
+            gpui_kit::open_window(options, cx, move |_, cx| {
+                cx.new(|cx| {
+                    let mut view = ReminderDetailsView::new_window();
+                    view.set_details(&details, cx);
+                    view
+                })
+            })
+        },
+        move |handle, view, cx| setup(handle, view, reminder, server, save_task, cx),
+        |_, _, _| {},
+    );
+}
+
+/// Save what a newly opened window for `reminder`'s task asks, and remember it.
+fn setup(
+    handle: AnyWindowHandle,
+    view: &Entity<ReminderDetailsView>,
+    reminder: Reminder,
+    server: ServerUrl,
+    save_task: SaveTask,
+    cx: &mut App,
+) {
+    let task_id = reminder.task_id;
+    cx.subscribe(view, move |_, event, cx| match *event {
         ReminderDetailsEvent::SetDone { task_id, done } => {
             save_task(task_id, TaskChange::Done(done), cx);
         }
@@ -96,7 +114,7 @@ pub fn open(
         Opened {
             handle,
             view: view.downgrade(),
-            reminder: reminder.clone(),
+            reminder,
         },
     );
 }
@@ -209,6 +227,7 @@ mod tests {
             open(&reminder, &info, server.clone(), Rc::clone(&save_task), cx);
             open(&reminder, &info, server, Rc::clone(&save_task), cx);
         });
+        cx.run_until_parked();
         let handle = cx.update(|cx| {
             assert_eq!(cx.windows().len(), 1, "opening again reuses the window");
             cx.windows()[0]

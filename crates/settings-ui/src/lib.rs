@@ -31,7 +31,7 @@ use gpui_kit::component::{
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Context, Entity, EventEmitter, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, WindowOptions, div,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, WindowOptions, div,
     prelude::FluentBuilder as _,
 };
 
@@ -773,8 +773,8 @@ pub fn open(
     check_on_open: bool,
     theme: ThemeChoices,
     cx: &mut App,
-) -> gpui_kit::Result<(AnyWindowHandle, Entity<SettingsView>)> {
-    gpui_kit::open_window(options, cx, |window, cx| {
+) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<SettingsView>)>> {
+    gpui_kit::open_window(options, cx, move |window, cx| {
         cx.new(|cx| SettingsView::new(about, check_on_open, theme, window, cx))
     })
 }
@@ -785,6 +785,24 @@ mod tests {
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 
     use super::*;
+
+    /// Open a window with `open` and wait until it has.
+    fn open_and_wait<T: 'static>(
+        cx: &mut TestAppContext,
+        open: impl FnOnce(&mut App) -> Task<gpui_kit::Result<T>>,
+    ) -> T {
+        let opening = cx.update(open);
+        cx.run_until_parked();
+        let mut opening = std::pin::pin!(opening);
+        let waker = std::task::Waker::noop();
+        match opening
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(waker))
+        {
+            std::task::Poll::Ready(opened) => opened.unwrap(),
+            std::task::Poll::Pending => panic!("the window didn't open"),
+        }
+    }
 
     fn about() -> About {
         About {
@@ -806,7 +824,7 @@ mod tests {
     #[gpui_kit::test]
     fn shows_the_app_and_opens_the_repository(cx: &mut TestAppContext) {
         let about = about();
-        let handle = cx.update(|cx| {
+        let handle = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             open(
                 WindowOptions::default(),
@@ -815,9 +833,8 @@ mod tests {
                 ThemeChoices::default(),
                 cx,
             )
-            .unwrap()
-            .0
-        });
+        })
+        .0;
         cx.update_window(handle, |_, window, cx| {
             click_tab(window, SettingsTab::About, cx);
             window.find_by_label("Settings");
@@ -859,7 +876,7 @@ mod tests {
     #[gpui_kit::test]
     fn checks_for_and_installs_updates(cx: &mut TestAppContext) {
         let about = about();
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             open(
                 WindowOptions::default(),
@@ -868,7 +885,6 @@ mod tests {
                 ThemeChoices::default(),
                 cx,
             )
-            .unwrap()
         });
         let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         cx.update(|cx| {
@@ -952,9 +968,9 @@ mod tests {
             light_themes: vec!["Default Light".into(), "Solarized Light".into()],
             dark_themes: vec!["Default Dark".into(), "Gruvbox Dark".into()],
         };
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
-            open(WindowOptions::default(), about, true, theme, cx).unwrap()
+            open(WindowOptions::default(), about, true, theme, cx)
         });
         let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         cx.update(|cx| {
@@ -1018,9 +1034,9 @@ mod tests {
             light_themes: vec!["Default Light".into(), "Solarized Light".into()],
             dark_themes: vec!["Default Dark".into(), "Gruvbox Dark".into()],
         };
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
-            open(WindowOptions::default(), about, true, theme, cx).unwrap()
+            open(WindowOptions::default(), about, true, theme, cx)
         });
         let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         cx.update(|cx| {
@@ -1065,7 +1081,7 @@ mod tests {
     #[gpui_kit::test]
     fn picks_what_happens_at_login_once_it_is_known(cx: &mut TestAppContext) {
         let about = about();
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             open(
                 WindowOptions::default(),
@@ -1074,7 +1090,6 @@ mod tests {
                 ThemeChoices::default(),
                 cx,
             )
-            .unwrap()
         });
         let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         cx.update(|cx| {
@@ -1145,7 +1160,7 @@ mod tests {
     #[gpui_kit::test]
     fn toggles_checking_for_updates_on_open(cx: &mut TestAppContext) {
         let about = about();
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             open(
                 WindowOptions::default(),
@@ -1154,7 +1169,6 @@ mod tests {
                 ThemeChoices::default(),
                 cx,
             )
-            .unwrap()
         });
         let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         cx.update(|cx| {
@@ -1197,7 +1211,7 @@ mod tests {
     #[gpui_kit::test]
     fn switches_tabs_by_click_or_from_the_app(cx: &mut TestAppContext) {
         let about = about();
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             open(
                 WindowOptions::default(),
@@ -1206,7 +1220,6 @@ mod tests {
                 ThemeChoices::default(),
                 cx,
             )
-            .unwrap()
         });
         let tab = |cx: &mut TestAppContext| cx.update(|cx| view.read(cx).tab());
         let shows = |cx: &mut TestAppContext, label: &str| {
@@ -1269,7 +1282,7 @@ mod tests {
     #[gpui_kit::test]
     fn picks_what_double_clicking_a_reminder_does(cx: &mut TestAppContext) {
         let about = about();
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             open(
                 WindowOptions::default(),
@@ -1278,7 +1291,6 @@ mod tests {
                 ThemeChoices::default(),
                 cx,
             )
-            .unwrap()
         });
         let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         cx.update(|cx| {

@@ -55,7 +55,7 @@ use gpui_kit::{
     AnyElement, AnyView, AnyWindowHandle, App, AppContext as _, Context, Entity, EventEmitter,
     Focusable as _, FontWeight, InteractiveElement as _, IntoElement, KeyBinding,
     KeyBindingContextPredicate, ParentElement as _, Render, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, WindowOptions, div,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, WindowOptions, div,
     prelude::FluentBuilder as _, px,
 };
 use jiff::Timestamp;
@@ -1065,11 +1065,12 @@ pub fn open_search(
     options: WindowOptions,
     text: &str,
     cx: &mut App,
-) -> gpui_kit::Result<(AnyWindowHandle, Entity<RemindersView>)> {
-    gpui_kit::open_window(options, cx, |window, cx| {
+) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<RemindersView>)>> {
+    let text = text.to_owned();
+    gpui_kit::open_window(options, cx, move |window, cx| {
         cx.new(|cx| {
-            let mut view = RemindersView::new(search_title(text), None, window, cx);
-            view.set_server_search(text, window, cx);
+            let mut view = RemindersView::new(search_title(&text), None, window, cx);
+            view.set_server_search(&text, window, cx);
             view
         })
     })
@@ -1081,12 +1082,11 @@ pub fn open(
     title: impl Into<SharedString>,
     reminders: Option<Vec<Reminder>>,
     cx: &mut App,
-) -> gpui_kit::Result<(AnyWindowHandle, Entity<RemindersView>)> {
+) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<RemindersView>)>> {
     let title = title.into();
-    let (handle, view) = gpui_kit::open_window(options, cx, |window, cx| {
+    gpui_kit::open_window(options, cx, |window, cx| {
         cx.new(|cx| RemindersView::new(title, reminders, window, cx))
-    })?;
-    Ok((handle, view))
+    })
 }
 
 #[cfg(test)]
@@ -1097,6 +1097,24 @@ mod tests {
     use gpui_kit::{Bounds, ElementId, Point, TestAppContext, WindowBounds, px, size};
 
     use super::*;
+
+    /// Open a window with `open` and wait until it has.
+    fn open_and_wait<T: 'static>(
+        cx: &mut TestAppContext,
+        open: impl FnOnce(&mut App) -> Task<gpui_kit::Result<T>>,
+    ) -> T {
+        let opening = cx.update(open);
+        cx.run_until_parked();
+        let mut opening = std::pin::pin!(opening);
+        let waker = std::task::Waker::noop();
+        match opening
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(waker))
+        {
+            std::task::Poll::Ready(opened) => opened.unwrap(),
+            std::task::Poll::Pending => panic!("the window didn't open"),
+        }
+    }
 
     fn reminder(at: Timestamp, title: &str) -> Reminder {
         Reminder {
@@ -1132,7 +1150,7 @@ mod tests {
     #[gpui_kit::test]
     fn lists_the_reminders_it_is_given(cx: &mut TestAppContext) {
         let soon = Timestamp::now() + jiff::SignedDuration::from_hours(24);
-        let handle = cx.update(|cx| {
+        let handle = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             let labelled = Reminder {
                 task_labels: vec![
@@ -1150,9 +1168,8 @@ mod tests {
                 ..reminder(soon, "Pay rent")
             };
             open(options(), "Reminders – Home", Some(vec![labelled]), cx)
-                .unwrap()
-                .0
-        });
+        })
+        .0;
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             window.find_by_label("Reminders");
@@ -1165,9 +1182,9 @@ mod tests {
 
     #[gpui_kit::test]
     fn loads_later_or_shows_an_error(cx: &mut TestAppContext) {
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
-            open(options(), "Reminders – search “rent”", None, cx).unwrap()
+            open(options(), "Reminders – search “rent”", None, cx)
         });
         cx.update(|cx| view.update(cx, |view, cx| view.set_error("Server unavailable", cx)));
         cx.update_window(handle, |_, window, cx| {
@@ -1214,11 +1231,11 @@ mod tests {
             task_id: 2,
             ..reminder(later, "Call landlord")
         };
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             init(cx);
             let reminders = vec![reminder(soon, "Pay rent"), second.clone()];
-            open(options(), "Reminders – Home", Some(reminders), cx).unwrap()
+            open(options(), "Reminders – Home", Some(reminders), cx)
         });
         let shown = Rc::new(RefCell::new(Vec::new()));
         cx.update(|cx| {
@@ -1280,11 +1297,11 @@ mod tests {
     #[gpui_kit::test]
     fn marking_a_task_done_keeps_the_panel_open(cx: &mut TestAppContext) {
         let soon = Timestamp::now() + jiff::SignedDuration::from_hours(24);
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             init(cx);
             let reminders = vec![reminder(soon, "Pay rent")];
-            open(options(), "Reminders – Home", Some(reminders), cx).unwrap()
+            open(options(), "Reminders – Home", Some(reminders), cx)
         });
         cx.update(|cx| {
             let panel = cx.new(|_| TestPanel);
@@ -1314,10 +1331,10 @@ mod tests {
     fn refresh_reloads_and_keeps_the_open_reminder(cx: &mut TestAppContext) {
         let soon = Timestamp::now() + jiff::SignedDuration::from_hours(24);
         let first = reminder(soon, "Pay rent");
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             init(cx);
-            open(options(), "Reminders – Home", None, cx).unwrap()
+            open(options(), "Reminders – Home", None, cx)
         });
         let events = Rc::new(RefCell::new(Vec::new()));
         cx.update(|cx| {
@@ -1392,11 +1409,11 @@ mod tests {
     #[gpui_kit::test]
     fn t_asks_to_toggle_the_selected_task(cx: &mut TestAppContext) {
         let soon = Timestamp::now() + jiff::SignedDuration::from_hours(24);
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             init(cx);
             let reminders = vec![reminder(soon, "Pay rent")];
-            open(options(), "Reminders – Home", Some(reminders), cx).unwrap()
+            open(options(), "Reminders – Home", Some(reminders), cx)
         });
         let events = Rc::new(RefCell::new(Vec::new()));
         cx.update(|cx| {
@@ -1441,11 +1458,11 @@ mod tests {
     #[gpui_kit::test]
     fn s_stars_the_selected_task_and_names_it_a_favorite(cx: &mut TestAppContext) {
         let soon = Timestamp::now() + jiff::SignedDuration::from_hours(24);
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             init(cx);
             let reminders = vec![reminder(soon, "Pay rent")];
-            open(options(), "Reminders – Home", Some(reminders), cx).unwrap()
+            open(options(), "Reminders – Home", Some(reminders), cx)
         });
         let events = Rc::new(RefCell::new(Vec::new()));
         cx.update(|cx| {
@@ -1498,11 +1515,11 @@ mod tests {
     #[gpui_kit::test]
     fn mod_d_toggles_the_selected_task_from_the_search_field(cx: &mut TestAppContext) {
         let soon = Timestamp::now() + jiff::SignedDuration::from_hours(24);
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             init(cx);
             let reminders = vec![reminder(soon, "Pay rent")];
-            open(options(), "Reminders – Home", Some(reminders), cx).unwrap()
+            open(options(), "Reminders – Home", Some(reminders), cx)
         });
         let events = Rc::new(RefCell::new(Vec::new()));
         cx.update(|cx| {
@@ -1539,11 +1556,11 @@ mod tests {
     #[gpui_kit::test]
     fn a_saving_task_shows_a_spinner_and_ignores_toggles(cx: &mut TestAppContext) {
         let soon = Timestamp::now() + jiff::SignedDuration::from_hours(24);
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             init(cx);
             let reminders = vec![reminder(soon, "Pay rent")];
-            open(options(), "Reminders – Home", Some(reminders), cx).unwrap()
+            open(options(), "Reminders – Home", Some(reminders), cx)
         });
         let events = Rc::new(RefCell::new(Vec::new()));
         cx.update(|cx| {
@@ -1609,9 +1626,9 @@ mod tests {
 
     #[gpui_kit::test]
     fn lists_tasks_without_reminders(cx: &mut TestAppContext) {
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
-            open(options(), "Reminders – Today", None, cx).unwrap()
+            open(options(), "Reminders – Today", None, cx)
         });
         let plain = Reminder {
             at: None,
@@ -1630,7 +1647,7 @@ mod tests {
     #[gpui_kit::test]
     fn search_filters_by_normalized_title(cx: &mut TestAppContext) {
         let soon = Timestamp::now() + jiff::SignedDuration::from_hours(24);
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             init(cx);
             let reminders = vec![
@@ -1644,7 +1661,7 @@ mod tests {
                     ..reminder(soon, "pay rent (flat 2)")
                 },
             ];
-            open(options(), "Reminders – Home", Some(reminders), cx).unwrap()
+            open(options(), "Reminders – Home", Some(reminders), cx)
         });
         let titles = |cx: &mut TestAppContext| {
             cx.update(|cx| {
@@ -1721,7 +1738,7 @@ mod tests {
     fn status_filter_shows_done_not_done_or_overdue_tasks(cx: &mut TestAppContext) {
         let now = Timestamp::now();
         let hours = |h: i64| now + jiff::SignedDuration::from_hours(h);
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             init(cx);
             let reminders = vec![
@@ -1742,7 +1759,7 @@ mod tests {
                     ..reminder(hours(-3), "Paid")
                 },
             ];
-            open(options(), "Reminders – Home", Some(reminders), cx).unwrap()
+            open(options(), "Reminders – Home", Some(reminders), cx)
         });
         let titles = |cx: &mut TestAppContext| {
             cx.update(|cx| {
@@ -1794,7 +1811,7 @@ mod tests {
     fn favorite_filter_shows_favorites_others_or_all(cx: &mut TestAppContext) {
         let now = Timestamp::now();
         let hours = |h: i64| now + jiff::SignedDuration::from_hours(h);
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             init(cx);
             let reminders = vec![
@@ -1812,7 +1829,7 @@ mod tests {
                     ..reminder(hours(-3), "Paid")
                 },
             ];
-            open(options(), "Reminders – Home", Some(reminders), cx).unwrap()
+            open(options(), "Reminders – Home", Some(reminders), cx)
         });
         let titles = |cx: &mut TestAppContext| {
             cx.update(|cx| {
@@ -1864,10 +1881,10 @@ mod tests {
 
     #[gpui_kit::test]
     fn an_empty_search_window_asks_for_a_search(cx: &mut TestAppContext) {
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             init(cx);
-            open_search(options(), "", cx).unwrap()
+            open_search(options(), "", cx)
         });
         let events = Rc::new(RefCell::new(Vec::new()));
         cx.update(|cx| {
@@ -1917,10 +1934,10 @@ mod tests {
     #[gpui_kit::test]
     fn search_window_searches_the_server_on_enter(cx: &mut TestAppContext) {
         let soon = Timestamp::now() + jiff::SignedDuration::from_hours(24);
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             init(cx);
-            open_search(options(), "rent", cx).unwrap()
+            open_search(options(), "rent", cx)
         });
         let events = Rc::new(RefCell::new(Vec::new()));
         cx.update(|cx| {
@@ -1993,7 +2010,7 @@ mod tests {
     #[gpui_kit::test]
     fn typing_in_search_does_not_trigger_list_shortcuts(cx: &mut TestAppContext) {
         let soon = Timestamp::now() + jiff::SignedDuration::from_hours(24);
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             init(cx);
             open(
@@ -2002,7 +2019,6 @@ mod tests {
                 Some(vec![reminder(soon, "Pay rent")]),
                 cx,
             )
-            .unwrap()
         });
         let events = Rc::new(RefCell::new(Vec::new()));
         cx.update(|cx| {
@@ -2057,11 +2073,11 @@ mod tests {
             task_id: 2,
             ..reminder(soon, "Call landlord")
         };
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             init(cx);
             let reminders = vec![reminder(soon, "Pay rent"), second.clone()];
-            open(options(), "Reminders – Home", Some(reminders), cx).unwrap()
+            open(options(), "Reminders – Home", Some(reminders), cx)
         });
         let opened = Rc::new(RefCell::new(Vec::new()));
         cx.update(|cx| {
@@ -2106,7 +2122,7 @@ mod tests {
     #[gpui_kit::test]
     fn double_click_does_what_was_chosen(cx: &mut TestAppContext) {
         let soon = Timestamp::now() + jiff::SignedDuration::from_hours(24);
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             init(cx);
             open(
@@ -2115,7 +2131,6 @@ mod tests {
                 Some(vec![reminder(soon, "Pay rent")]),
                 cx,
             )
-            .unwrap()
         });
         let events = Rc::new(RefCell::new(Vec::new()));
         cx.update(|cx| {
@@ -2166,11 +2181,11 @@ mod tests {
             task_id: 2,
             ..reminder(soon, "Call landlord")
         };
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             init(cx);
             let reminders = vec![reminder(soon, "Pay rent"), second];
-            open(options(), "Reminders – Home", Some(reminders), cx).unwrap()
+            open(options(), "Reminders – Home", Some(reminders), cx)
         });
         let events = Rc::new(RefCell::new(Vec::new()));
         cx.update(|cx| {
@@ -2267,7 +2282,7 @@ mod tests {
     #[gpui_kit::test]
     fn reports_and_restores_the_table_layout(cx: &mut TestAppContext) {
         let soon = Timestamp::now() + jiff::SignedDuration::from_hours(24);
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             init(cx);
             open(
@@ -2276,7 +2291,6 @@ mod tests {
                 Some(vec![reminder(soon, "Pay rent")]),
                 cx,
             )
-            .unwrap()
         });
         let layouts = Rc::new(RefCell::new(Vec::new()));
         cx.update(|cx| {
@@ -2353,14 +2367,13 @@ mod tests {
 
         // Another window takes the saved layout, without reporting it back.
         let reported = layouts.borrow().len();
-        let (_, restored) = cx.update(|cx| {
+        let (_, restored) = open_and_wait(cx, |cx| {
             open(
                 options(),
                 "Reminders – Work",
                 Some(vec![reminder(soon, "Plan")]),
                 cx,
             )
-            .unwrap()
         });
         cx.update(|cx| {
             let layouts = Rc::clone(&layouts);
@@ -2389,7 +2402,7 @@ mod tests {
     #[gpui_kit::test]
     fn label_chips_take_focus_and_report_pressed(cx: &mut TestAppContext) {
         let soon = Timestamp::now() + jiff::SignedDuration::from_hours(24);
-        let (handle, _view) = cx.update(|cx| {
+        let (handle, _view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             init(cx);
             let reminders = vec![Reminder {
@@ -2400,7 +2413,7 @@ mod tests {
                 }],
                 ..reminder(soon, "Pay rent")
             }];
-            open(options(), "Reminders – Home", Some(reminders), cx).unwrap()
+            open(options(), "Reminders – Home", Some(reminders), cx)
         });
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
@@ -2444,7 +2457,7 @@ mod tests {
             task_labels: labels,
             ..reminder(soon, title)
         };
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             init(cx);
             let reminders = vec![
@@ -2453,7 +2466,7 @@ mod tests {
                 labelled(3, "Water plants", vec![label(2, "Home")]),
                 labelled(4, "Read", Vec::new()),
             ];
-            open(options(), "Reminders – Home", Some(reminders), cx).unwrap()
+            open(options(), "Reminders – Home", Some(reminders), cx)
         });
         let titles = |cx: &mut TestAppContext| {
             cx.update(|cx| {

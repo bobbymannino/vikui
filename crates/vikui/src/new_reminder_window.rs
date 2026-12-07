@@ -40,14 +40,27 @@ pub fn open(cx: &mut App) {
         684.,
         cx,
     );
-    let (handle, view) = match new_reminder_ui::open(options, new_reminder::now_in(&zone), cx) {
-        Ok(opened) => opened,
-        Err(err) => return log::error!("failed to open new reminder window: {err:#}"),
-    };
-    crate::app_windows::track(crate::app_windows::WindowKind::NewReminder, handle, cx);
+    let now = new_reminder::now_in(&zone);
+    crate::app_windows::open_once(
+        crate::app_windows::WindowKind::NewReminder,
+        (),
+        cx,
+        |cx| new_reminder_ui::open(options, now, cx),
+        move |handle, view, cx| setup(handle, view, signed_in, cx),
+        |_, _, _| {},
+    );
+}
+
+/// Fill in a newly opened window and create the reminder it asks for.
+fn setup(
+    handle: AnyWindowHandle,
+    view: &Entity<NewReminderView>,
+    signed_in: SignedIn,
+    cx: &mut App,
+) {
     cx.set_global(NewReminderWindow(Some((handle, view.downgrade()))));
-    load_options(handle, &view, signed_in.clone(), cx);
-    cx.subscribe(&view, move |view, event, cx| match event {
+    load_options(handle, view, signed_in.clone(), cx);
+    cx.subscribe(view, move |view, event, cx| match event {
         NewReminderEvent::Cancel => close(handle, cx),
         NewReminderEvent::Create(draft) => {
             create(handle, view.downgrade(), draft, signed_in.clone(), cx);
@@ -165,7 +178,7 @@ mod tests {
 
     use super::*;
 
-    /// Background work never runs (the test doesn't park), so nothing is requested.
+    /// Nothing listens on the server's port, so any request fails at once.
     fn session() -> Arc<Session> {
         Arc::new(Session::new(Credentials {
             server: ServerUrl::parse("http://127.0.0.1:9").unwrap(),
@@ -183,13 +196,32 @@ mod tests {
             new_reminder_ui::init(cx);
             crate::app_actions::init(cx);
             open(cx);
-            assert!(cx.windows().is_empty(), "signed out: nothing to add to");
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.update(|cx| cx.windows().is_empty()),
+            "signed out: nothing to add to"
+        );
 
+        cx.update(|cx| {
             app_session::set(session(), Rc::new(|_| {}), cx);
             open(cx);
             open(cx);
-            assert_eq!(cx.windows().len(), 1, "opening again reuses the window");
         });
+        cx.run_until_parked();
+        let windows = cx.update(|cx| cx.windows());
+        assert_eq!(
+            windows.len(),
+            1,
+            "opening again while it opens reuses the window"
+        );
+        cx.update(open);
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|cx| cx.windows()),
+            windows,
+            "opening again reuses the window"
+        );
 
         // Escape closes it.
         let handle = cx.update(|cx| cx.windows()[0]);

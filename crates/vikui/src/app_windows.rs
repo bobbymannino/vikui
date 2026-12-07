@@ -6,8 +6,8 @@
 //! offset so it doesn't hide the first.
 
 use gpui_kit::{
-    AnyWindowHandle, App, Bounds, Global, Pixels, Point, SharedString, Size, Window, WindowBounds,
-    WindowOptions, point, px, size,
+    AnyWindowHandle, App, Bounds, Entity, Global, Pixels, Point, SharedString, Size, Task, Window,
+    WindowBounds, WindowOptions, point, px, size,
 };
 use preferences::WindowPlacement;
 
@@ -92,6 +92,83 @@ pub fn track(kind: WindowKind, handle: AnyWindowHandle, cx: &mut App) {
             .detach();
     })
     .ok();
+}
+
+/// What to do with a window once it has opened.
+type Then<V> = Box<dyn FnOnce(AnyWindowHandle, &Entity<V>, &mut App)>;
+
+/// The windows still opening (a window opens on a later turn of the event loop), by
+/// key, with what to do with each once it has.
+struct Opening<K, V>(Vec<(K, Vec<Then<V>>)>);
+
+impl<K: 'static, V: 'static> Global for Opening<K, V> {}
+
+impl<K, V> Default for Opening<K, V> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+/// Open the `kind` window keyed `key` with `open`, unless one is already opening. Once
+/// it has, it is [tracked](track) and `setup` runs, then `then` and anything else asked
+/// of it while it was opening; asked again while it opens, only `then` is kept.
+pub fn open_once<K, V>(
+    kind: WindowKind,
+    key: K,
+    cx: &mut App,
+    open: impl FnOnce(&mut App) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<V>)>>,
+    setup: impl FnOnce(AnyWindowHandle, &Entity<V>, &mut App) + 'static,
+    then: impl FnOnce(AnyWindowHandle, &Entity<V>, &mut App) + 'static,
+) where
+    K: Clone + PartialEq + 'static,
+    V: 'static,
+{
+    let opening = &mut cx.default_global::<Opening<K, V>>().0;
+    if let Some((_, waiting)) = opening.iter_mut().find(|(opening, _)| *opening == key) {
+        waiting.push(Box::new(then));
+        return;
+    }
+    opening.push((key.clone(), vec![Box::new(then)]));
+    let task = open(cx);
+    cx.spawn(async move |cx| {
+        let result = task.await;
+        cx.update(|cx| {
+            let opening = &mut cx.default_global::<Opening<K, V>>().0;
+            let waiting = opening
+                .iter()
+                .position(|(opening, _)| *opening == key)
+                .map_or_else(Vec::new, |index| opening.remove(index).1);
+            let (handle, view) = match result {
+                Ok(opened) => opened,
+                Err(err) => return log::error!("failed to open {} window: {err:#}", kind.key()),
+            };
+            track(kind, handle, cx);
+            setup(handle, &view, cx);
+            for then in waiting {
+                then(handle, &view, cx);
+            }
+        });
+    })
+    .detach();
+}
+
+/// Open a window with `open` and wait until it has.
+#[cfg(test)]
+pub fn open_and_wait<T: 'static>(
+    cx: &mut gpui_kit::TestAppContext,
+    open: impl FnOnce(&mut App) -> Task<gpui_kit::Result<T>>,
+) -> T {
+    let opening = cx.update(open);
+    cx.run_until_parked();
+    let mut opening = std::pin::pin!(opening);
+    let waker = std::task::Waker::noop();
+    match opening
+        .as_mut()
+        .poll(&mut std::task::Context::from_waker(waker))
+    {
+        std::task::Poll::Ready(opened) => opened.unwrap(),
+        std::task::Poll::Pending => panic!("the window didn't open"),
+    }
 }
 
 /// An open `kind` window, if there is one (the first opened of several).
@@ -328,16 +405,14 @@ mod tests {
     #[gpui_kit::test]
     fn remembers_where_a_tracked_window_is(cx: &mut gpui_kit::TestAppContext) {
         use gpui_kit::AppContext as _;
-        let handle = cx.update(|cx| {
+        let (handle, _) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             let options = options(WindowKind::Settings, "Settings", 480., 560., cx);
-            let (handle, _) = gpui_kit::open_window(options, cx, |_, cx| {
+            gpui_kit::open_window(options, cx, |_, cx| {
                 gpui_kit::AppContext::new(cx, |_| Blank)
             })
-            .unwrap();
-            track(WindowKind::Settings, handle, cx);
-            handle
         });
+        cx.update(|cx| track(WindowKind::Settings, handle, cx));
         cx.update_window(handle, |_, window, cx| window.bounds_changed(cx))
             .unwrap();
         cx.run_until_parked();
@@ -369,18 +444,18 @@ mod tests {
     #[gpui_kit::test]
     fn finds_an_open_window_by_its_kind(cx: &mut gpui_kit::TestAppContext) {
         use gpui_kit::AppContext as _;
-        let handle = cx.update(|cx| {
+        let (handle, _) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             assert_eq!(find(WindowKind::Main, cx), None);
             let options = options(WindowKind::Main, "Vikui", 960., 640., cx);
-            let (handle, _) = gpui_kit::open_window(options, cx, |_, cx| {
+            gpui_kit::open_window(options, cx, |_, cx| {
                 gpui_kit::AppContext::new(cx, |_| Blank)
             })
-            .unwrap();
+        });
+        cx.update(|cx| {
             track(WindowKind::Main, handle, cx);
             assert_eq!(find(WindowKind::Main, cx), Some(handle));
             assert_eq!(find(WindowKind::Settings, cx), None);
-            handle
         });
         cx.update_window(handle, |_, window, _| window.remove_window())
             .unwrap();

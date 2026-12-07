@@ -15,7 +15,8 @@ use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
 use gpui_kit::{
     AnyView, AnyWindowHandle, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
     Focusable as _, InteractiveElement as _, IntoElement, KeyBinding, KeyBindingContextPredicate,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, WindowOptions, px,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window,
+    WindowOptions, px,
 };
 
 gpui_kit::actions!(overview, [FocusSearch]);
@@ -139,8 +140,8 @@ impl Render for Overview {
 pub fn open(
     options: WindowOptions,
     cx: &mut App,
-    content: impl FnOnce(&mut Window, &mut App) -> AnyView,
-) -> gpui_kit::Result<(AnyWindowHandle, Entity<Overview>)> {
+    content: impl FnOnce(&mut Window, &mut App) -> AnyView + 'static,
+) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<Overview>)>> {
     gpui_kit::open_window(options, cx, |window, cx| {
         let content = content(window, cx);
         cx.new(|cx| Overview::new(content, window, cx))
@@ -156,6 +157,24 @@ mod tests {
 
     use super::*;
 
+    /// Open a window with `open` and wait until it has.
+    fn open_and_wait<T: 'static>(
+        cx: &mut TestAppContext,
+        open: impl FnOnce(&mut App) -> Task<gpui_kit::Result<T>>,
+    ) -> T {
+        let opening = cx.update(open);
+        cx.run_until_parked();
+        let mut opening = std::pin::pin!(opening);
+        let waker = std::task::Waker::noop();
+        match opening
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(waker))
+        {
+            std::task::Poll::Ready(opened) => opened.unwrap(),
+            std::task::Poll::Pending => panic!("the window didn't open"),
+        }
+    }
+
     struct Empty;
 
     impl Render for Empty {
@@ -166,13 +185,12 @@ mod tests {
 
     #[gpui_kit::test]
     fn reports_searches_but_not_blank_ones(cx: &mut TestAppContext) {
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             init(cx);
             open(WindowOptions::default(), cx, |_, cx| {
                 cx.new(|_| Empty).into()
             })
-            .unwrap()
         });
         let searches = Rc::new(RefCell::new(Vec::new()));
         cx.update(|cx| {
@@ -205,13 +223,12 @@ mod tests {
 
     #[gpui_kit::test]
     fn settings_button_asks_to_open_settings(cx: &mut TestAppContext) {
-        let (handle, view) = cx.update(|cx| {
+        let (handle, view) = open_and_wait(cx, |cx| {
             gpui_kit::init(cx);
             init(cx);
             open(WindowOptions::default(), cx, |_, cx| {
                 cx.new(|_| Empty).into()
             })
-            .unwrap()
         });
         let events = Rc::new(RefCell::new(Vec::new()));
         cx.update(|cx| {

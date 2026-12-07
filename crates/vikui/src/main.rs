@@ -26,7 +26,7 @@ use std::sync::Arc;
 
 use app_windows::WindowKind;
 use gpui_kit::component::Theme;
-use gpui_kit::{AnyWindowHandle, App, AppContext as _, Global, WeakEntity};
+use gpui_kit::{AnyView, AnyWindowHandle, App, AppContext as _, Global, WeakEntity, Window};
 use login::{Credentials, Session};
 use login_ui::Prompt;
 use overview_ui::OverviewEvent;
@@ -105,7 +105,7 @@ fn open_initial_window(in_tray: bool, cx: &mut App) {
                 }
                 Some(credentials) => open_overview(credentials, cx),
                 None => {
-                    open_login(Prompt::default(), cx);
+                    open_login(Prompt::default(), cx, |_, _| {});
                 }
             }
             cx.activate(true);
@@ -114,13 +114,22 @@ fn open_initial_window(in_tray: bool, cx: &mut App) {
     .detach();
 }
 
-fn open_login(prompt: Prompt, cx: &mut App) -> Option<AnyWindowHandle> {
+/// Open the sign-in window, then `then` it.
+fn open_login(
+    prompt: Prompt,
+    cx: &mut App,
+    then: impl FnOnce(AnyWindowHandle, &mut App) + 'static,
+) {
     let options = app_windows::options(WindowKind::Login, "Sign in – Vikui", 480., 560., cx);
-    let handle = login_ui::open(options, prompt, cx, open_overview)
-        .inspect_err(|err| log::error!("failed to open login window: {err:#}"))
-        .ok()?;
-    app_windows::track(WindowKind::Login, handle, cx);
-    Some(handle)
+    let opening = login_ui::open(options, prompt, cx, open_overview);
+    cx.spawn(async move |cx| match opening.await {
+        Ok(handle) => cx.update(|cx| {
+            app_windows::track(WindowKind::Login, handle, cx);
+            then(handle, cx);
+        }),
+        Err(err) => log::error!("failed to open login window: {err:#}"),
+    })
+    .detach();
 }
 
 fn open_overview(credentials: Credentials, cx: &mut App) {
@@ -226,7 +235,7 @@ fn open_projects(cx: &mut App) {
         match signed_in {
             Some(signed_in) => open_main_window(signed_in, cx),
             None => {
-                open_login(Prompt::default(), cx);
+                open_login(Prompt::default(), cx, |_, _| {});
             }
         }
         cx.activate(true);
@@ -246,7 +255,7 @@ fn open_main_window(signed_in: app_session::SignedIn, cx: &mut App) {
     };
     let search_session = Arc::clone(&session);
     let search_expire = Rc::clone(&expire);
-    let result = overview_ui::open(options, cx, move |window, cx| {
+    let content = move |window: &mut Window, cx: &mut App| -> AnyView {
         let view = cx.new(|cx| {
             let mut view = ProjectsView::new(load_projects, window, cx);
             let layout = app_preferences::get(cx).tables.projects;
@@ -287,11 +296,14 @@ fn open_main_window(signed_in: app_session::SignedIn, cx: &mut App) {
         })
         .detach();
         view.into()
-    });
-    match result {
-        Ok((handle, overview)) => {
-            app_windows::track(WindowKind::Main, handle, cx);
-            cx.subscribe(&overview, move |_, event, cx| match event {
+    };
+    app_windows::open_once(
+        WindowKind::Main,
+        (),
+        cx,
+        |cx| overview_ui::open(options, cx, content),
+        move |_, overview, cx| {
+            cx.subscribe(overview, move |_, event, cx| match event {
                 OverviewEvent::Search(text) => {
                     let expire = Rc::clone(&search_expire);
                     reminders_window::open_search(
@@ -304,9 +316,9 @@ fn open_main_window(signed_in: app_session::SignedIn, cx: &mut App) {
                 OverviewEvent::OpenSettings => settings_window::open(cx),
             })
             .detach();
-        }
-        Err(err) => log::error!("failed to open main window: {err:#}"),
-    }
+        },
+        |_, _, _| {},
+    );
 }
 
 /// Forget the expired session, close its windows and go back to the sign-in window.
@@ -322,23 +334,25 @@ fn sign_out(session: &Session, cx: &mut App) {
     .detach();
 
     let credentials = session.credentials();
-    let login = open_login(
+    // Close the session's windows only after the sign-in window exists, so the app
+    // doesn't quit in between.
+    open_login(
         Prompt {
             notice: Some("Your session has expired. Sign in again to continue.".into()),
             server: Some(credentials.server.to_string().into()),
             username: Some(credentials.username.into()),
         },
         cx,
+        |login, cx| {
+            for window in cx.windows() {
+                if window != login {
+                    window
+                        .update(cx, |_, window, _| window.remove_window())
+                        .ok();
+                }
+            }
+        },
     );
-    // Close the session's windows only after the sign-in window exists, so the app
-    // doesn't quit in between.
-    for window in cx.windows() {
-        if Some(window) != login {
-            window
-                .update(cx, |_, window, _| window.remove_window())
-                .ok();
-        }
-    }
 }
 
 /// macOS keeps apps alive with no windows; Vikui has nothing to show without one, unless

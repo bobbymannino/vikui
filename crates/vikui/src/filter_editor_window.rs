@@ -7,7 +7,7 @@
 //! open reminders windows reload, so they show the new name and the query's tasks.
 
 use filter_editor_ui::{FilterEditorEvent, FilterEditorView};
-use gpui_kit::{AnyWindowHandle, App, AppContext as _, Global, WeakEntity};
+use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, Global, WeakEntity};
 use vikunja::{Client, FilterDraft, ProjectKind, SavedFilter, Token};
 
 use crate::app_session::{self, SignedIn};
@@ -19,13 +19,22 @@ impl Global for FilterEditorWindow {}
 
 /// Open the window, or bring it to the front. Does nothing while signed out.
 pub fn open(cx: &mut App) {
+    open_then(cx, |_, _, _| {});
+}
+
+/// Open the window, or bring it to the front, then `then` it. Does nothing while signed
+/// out.
+fn open_then(
+    cx: &mut App,
+    then: impl FnOnce(AnyWindowHandle, &Entity<FilterEditorView>, &mut App) + 'static,
+) {
     if let Some((handle, view)) = cx.default_global::<FilterEditorWindow>().0.clone()
-        && view.upgrade().is_some()
+        && let Some(view) = view.upgrade()
         && handle
             .update(cx, |_, window, _| window.activate_window())
             .is_ok()
     {
-        return;
+        return then(handle, &view, cx);
     }
     let Some(signed_in) = app_session::get(cx) else {
         return;
@@ -37,14 +46,26 @@ pub fn open(cx: &mut App) {
         560.,
         cx,
     );
-    let (handle, view) = match filter_editor_ui::open(options, cx) {
-        Ok(opened) => opened,
-        Err(err) => return log::error!("failed to open the filter editor: {err:#}"),
-    };
-    crate::app_windows::track(crate::app_windows::WindowKind::FilterEditor, handle, cx);
+    crate::app_windows::open_once(
+        crate::app_windows::WindowKind::FilterEditor,
+        (),
+        cx,
+        |cx| filter_editor_ui::open(options, cx),
+        move |handle, view, cx| setup(handle, view, signed_in, cx),
+        then,
+    );
+}
+
+/// Load the saved filters into a newly opened window and save what it reports.
+fn setup(
+    handle: AnyWindowHandle,
+    view: &Entity<FilterEditorView>,
+    signed_in: SignedIn,
+    cx: &mut App,
+) {
     cx.default_global::<FilterEditorWindow>().0 = Some((handle, view.downgrade()));
     load(handle, view.downgrade(), signed_in.clone(), cx);
-    cx.subscribe(&view, move |view, event, cx| {
+    cx.subscribe(view, move |view, event, cx| {
         let (filter_id, draft) = match event {
             FilterEditorEvent::Create(draft) => (None, draft.clone()),
             FilterEditorEvent::Update { filter_id, draft } => (Some(*filter_id), draft.clone()),
@@ -64,21 +85,13 @@ pub fn open(cx: &mut App) {
 /// Open the window on `filter_id`'s saved filter, or bring it to the front showing it. Does
 /// nothing while signed out.
 pub fn edit(filter_id: i64, cx: &mut App) {
-    open(cx);
-    let Some((handle, view)) = cx
-        .try_global::<FilterEditorWindow>()
-        .and_then(|open| open.0.clone())
-    else {
-        return;
-    };
-    let Some(view) = view.upgrade() else {
-        return;
-    };
-    handle
-        .update(cx, |_, window, cx| {
-            view.update(cx, |view, cx| view.show_filter(filter_id, window, cx));
-        })
-        .ok();
+    open_then(cx, move |handle, view, cx| {
+        handle
+            .update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| view.show_filter(filter_id, window, cx));
+            })
+            .ok();
+    });
 }
 
 fn load(
@@ -186,7 +199,7 @@ mod tests {
 
     use super::*;
 
-    /// Background work never runs (the test doesn't park), so nothing is requested.
+    /// Nothing listens on the server's port, so any request fails at once.
     fn session() -> Arc<Session> {
         Arc::new(Session::new(Credentials {
             server: ServerUrl::parse("http://127.0.0.1:9").unwrap(),
@@ -203,12 +216,31 @@ mod tests {
             gpui_kit::init(cx);
             filter_editor_ui::init(cx);
             open(cx);
-            assert!(cx.windows().is_empty(), "signed out: no filters to edit");
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.update(|cx| cx.windows().is_empty()),
+            "signed out: no filters to edit"
+        );
 
+        cx.update(|cx| {
             app_session::set(session(), Rc::new(|_| {}), cx);
             open(cx);
             open(cx);
-            assert_eq!(cx.windows().len(), 1, "opening it again reuses it");
         });
+        cx.run_until_parked();
+        let windows = cx.update(|cx| cx.windows());
+        assert_eq!(
+            windows.len(),
+            1,
+            "opening it again while it opens reuses it"
+        );
+        cx.update(open);
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|cx| cx.windows()),
+            windows,
+            "opening it again reuses it"
+        );
     }
 }
