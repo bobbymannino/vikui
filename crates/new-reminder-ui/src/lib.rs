@@ -1,5 +1,6 @@
 //! The new reminder and edit task windows: a form for a task's title, notes, due date,
-//! priority, repeat, project, labels and whether it is a favourite.
+//! priority, repeat, project, labels and whether it is a favourite. "Today" and
+//! "Tomorrow" buttons set the due date to 06:00 on that day.
 //!
 //! It never talks to the server. The app fills in the projects and labels with
 //! [`NewReminderView::set_options`] (and, when editing, the task with
@@ -33,8 +34,9 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, WindowOptions, div,
     px,
 };
-use jiff::civil::DateTime;
+use jiff::civil::{Date, DateTime};
 use jiff::tz::TimeZone;
+use jiff::{Timestamp, ToSpan as _};
 use new_reminder::{Draft, Options, RepeatChoice};
 use reminders::Priority;
 
@@ -45,6 +47,9 @@ const CONTEXT: &str = "NewReminder";
 
 /// The notes box's least height; it grows past this to fill the window.
 const NOTES_MIN_HEIGHT: f32 = 160.;
+
+/// The hour the "Today" and "Tomorrow" buttons make a reminder due.
+const QUICK_DUE_HOUR: i8 = 6;
 
 gpui_kit::actions!(new_reminder, [Create, Cancel]);
 
@@ -364,6 +369,15 @@ impl NewReminderView {
         }
     }
 
+    /// Make the reminder due `days` after today, at [`QUICK_DUE_HOUR`].
+    fn set_due_in(&mut self, days: i64, window: &mut Window, cx: &mut Context<Self>) {
+        // Read the clock now: the window may have been open since an earlier day.
+        let due = quick_due(today(), days);
+        self.due.update(cx, |picker, cx| {
+            picker.set_date_time(PickedDateTime::Single(Some(due)), window, cx);
+        });
+    }
+
     fn toggle_label(&mut self, label_id: i64, cx: &mut Context<Self>) {
         if !self.selected_labels.remove(&label_id) {
             self.selected_labels.insert(label_id);
@@ -408,6 +422,44 @@ impl NewReminderView {
 }
 
 impl NewReminderView {
+    /// The due date picker, followed by the "Today" and "Tomorrow" shortcuts.
+    fn render_due(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let shortcuts = [
+            ("new-reminder-due-today", "Today", "Due today", 0),
+            ("new-reminder-due-tomorrow", "Tomorrow", "Due tomorrow", 1),
+        ]
+        .map(|(id, label, name, days)| {
+            Button::new(id)
+                .outline()
+                .label(label)
+                .accessibility_label(name)
+                .tooltip(format!("{name} at {QUICK_DUE_HOUR:02}:00"))
+                // Until the task being edited arrives, it would overwrite the choice.
+                .disabled(!self.has_draft)
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.set_due_in(days, window, cx)),
+                )
+        });
+        h_flex()
+            .gap_2()
+            .child(
+                // The picker has no accessible name of its own.
+                div()
+                    .id("new-reminder-due")
+                    .role(Role::Group)
+                    .aria_label("Due date")
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        DatePicker::new(&self.due)
+                            .placeholder("No due date")
+                            .cleanable(true),
+                    )
+                    .test_support(),
+            )
+            .children(shortcuts)
+    }
+
     /// The notes field, laid out like a form field: its label, the box and a hint. The
     /// box takes the room the other fields leave, down to [`NOTES_MIN_HEIGHT`]; below
     /// that the fields scroll.
@@ -456,6 +508,20 @@ fn index_id(ix: usize) -> i64 {
     i64::try_from(ix).unwrap_or(i64::MAX)
 }
 
+/// Today in the user's time zone.
+fn today() -> Date {
+    Timestamp::now()
+        .to_zoned_datetime(TimeZone::system())
+        .date()
+}
+
+/// [`QUICK_DUE_HOUR`] on the day `days` after `today`.
+fn quick_due(today: Date, days: i64) -> DateTime {
+    today
+        .saturating_add(days.days())
+        .at(QUICK_DUE_HOUR, 0, 0, 0)
+}
+
 /// `at` without seconds, matching the picker's minute precision.
 fn to_minute(at: DateTime) -> DateTime {
     at.date().at(at.hour(), at.minute(), 0, 0)
@@ -464,6 +530,7 @@ fn to_minute(at: DateTime) -> DateTime {
 impl Render for NewReminderView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let labels = self.render_labels(cx);
+        let due = self.render_due(cx);
         let ready = self.ready();
         let (heading, submit, submitting, submit_name) = match self.mode {
             Mode::New => (
@@ -532,21 +599,7 @@ impl Render for NewReminderView {
                             .child(self.render_notes(cx))
                             .child(
                                 v_form()
-                                    .child(
-                                        field().label("Due").child(
-                                            // The picker has no accessible name of its own.
-                                            div()
-                                                .id("new-reminder-due")
-                                                .role(Role::Group)
-                                                .aria_label("Due date")
-                                                .child(
-                                                    DatePicker::new(&self.due)
-                                                        .placeholder("No due date")
-                                                        .cleanable(true),
-                                                )
-                                                .test_support(),
-                                        ),
-                                    )
+                                    .child(field().label("Due").child(due))
                                     .child(
                                         field().label("Priority").child(
                                             Select::new(&self.priority)
@@ -952,6 +1005,48 @@ mod tests {
         assert_eq!(draft.title, "Pay the rent");
         assert_eq!(draft.repeat, three_days);
         assert!(!draft.favorite, "the switch took it out of the favourites");
+    }
+
+    #[gpui_kit::test]
+    fn today_and_tomorrow_set_the_due_date(cx: &mut TestAppContext) {
+        let (handle, view) = open_and_wait(cx, |cx| {
+            gpui_kit::init(cx);
+            init(cx);
+            open(WindowOptions::default(), now(), cx)
+        });
+        for (button, name, days) in [
+            ("new-reminder-due-today", "Due today", 0),
+            ("new-reminder-due-tomorrow", "Due tomorrow", 1),
+        ] {
+            let before = today();
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                assert!(window.try_find_by_label(name).is_some());
+                window.click(button, cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            let after = today();
+            let due = cx.update(|cx| view.read(cx).draft(cx).due).unwrap();
+            // Either side of midnight, should the test run across it.
+            assert!(
+                [quick_due(before, days), quick_due(after, days)].contains(&due),
+                "{name}: {due}"
+            );
+        }
+    }
+
+    #[test]
+    fn quick_due_is_six_in_the_morning_across_month_and_year_ends() {
+        let new_years_eve = "2026-12-31".parse().unwrap();
+        assert_eq!(
+            quick_due(new_years_eve, 0),
+            "2026-12-31T06:00".parse().unwrap()
+        );
+        assert_eq!(
+            quick_due(new_years_eve, 1),
+            "2027-01-01T06:00".parse().unwrap()
+        );
     }
 
     #[test]
