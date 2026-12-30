@@ -310,6 +310,10 @@ impl Client {
     /// only what `update` names, and sends the rest back unchanged. Labels are added and
     /// removed after; one that fails is logged, since the other changes are saved by
     /// then. Compare the returned task's labels with the ones asked for.
+    ///
+    /// `done` is saved last, in a request of its own: marking a repeating task done makes
+    /// Vikunja move its dates on from the ones it has stored, so the new dates and repeat
+    /// must be stored first.
     pub fn update_task(
         &self,
         token: &Token,
@@ -335,7 +339,16 @@ impl Client {
                 log::warn!("couldn't remove label {label_id} from task {task_id}: {err}");
             }
         }
-        self.get_json(token, &path)
+        let Some(done) = update.done else {
+            return self.get_json(token, &path);
+        };
+        let saved = self.set_task_done(token, task_id, done)?;
+        // Everything is saved by now. Failing here would invite another try, which would
+        // move a repeating task on twice.
+        self.get_json(token, &path).or_else(|err| {
+            log::warn!("couldn't reload task {task_id}: {err}");
+            Ok(saved)
+        })
     }
 
     /// One saved filter, including the query it stores.

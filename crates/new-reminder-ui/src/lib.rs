@@ -1,6 +1,6 @@
 //! The new reminder and edit task windows: a form for a task's title, notes, due date,
-//! priority, repeat, project, labels and whether it is a favourite. "Today" and
-//! "Tomorrow" buttons set the due date to 06:00 on that day.
+//! priority, repeat, project, labels and whether it is a favourite and, when editing,
+//! done. "Today" and "Tomorrow" buttons set the due date to 06:00 on that day.
 //!
 //! It never talks to the server. The app fills in the projects and labels with
 //! [`NewReminderView::set_options`] (and, when editing, the task with
@@ -115,6 +115,8 @@ pub struct NewReminderView {
     labels: Vec<LabelChip>,
     selected_labels: BTreeSet<i64>,
     favorite: bool,
+    /// Editing: the task is done.
+    done: bool,
     /// The projects and labels have arrived.
     loaded: bool,
     saving: bool,
@@ -196,6 +198,7 @@ impl NewReminderView {
             labels: Vec::new(),
             selected_labels: BTreeSet::new(),
             favorite: defaults.favorite,
+            done: defaults.done,
             loaded: false,
             saving: false,
             error: None,
@@ -275,6 +278,7 @@ impl NewReminderView {
         }
         self.selected_labels = draft.label_ids.iter().copied().collect();
         self.favorite = draft.favorite;
+        self.done = draft.done;
         self.has_draft = true;
         cx.notify();
     }
@@ -319,6 +323,7 @@ impl NewReminderView {
             label_ids: self.selected_labels.iter().copied().collect(),
             project_id: self.project.read(cx).selected_value().copied(),
             favorite: self.favorite,
+            done: self.done,
         }
     }
 
@@ -365,6 +370,13 @@ impl NewReminderView {
     fn set_favorite(&mut self, favorite: bool, cx: &mut Context<Self>) {
         if self.favorite != favorite {
             self.favorite = favorite;
+            cx.notify();
+        }
+    }
+
+    fn set_done(&mut self, done: bool, cx: &mut Context<Self>) {
+        if self.done != done {
+            self.done = done;
             cx.notify();
         }
     }
@@ -532,6 +544,18 @@ impl Render for NewReminderView {
         let labels = self.render_labels(cx);
         let due = self.render_due(cx);
         let ready = self.ready();
+        // A new reminder is never done already.
+        let done = (self.mode == Mode::Edit).then(|| {
+            field().label("Status").child(
+                Switch::new("edit-task-done")
+                    .checked(self.done)
+                    .label("Done")
+                    .accessibility_label("Done")
+                    // Until the task arrives, it would overwrite the choice.
+                    .disabled(!self.has_draft)
+                    .on_change(cx.listener(|this, on: &bool, _, cx| this.set_done(*on, cx))),
+            )
+        });
         let (heading, submit, submitting, submit_name) = match self.mode {
             Mode::New => (
                 "New Reminder",
@@ -628,6 +652,7 @@ impl Render for NewReminderView {
                                         ),
                                     )
                                     .child(field().label("Labels").child(labels))
+                                    .children(done)
                                     .child(
                                         field().label("Favorite").child(
                                             Switch::new("new-reminder-favorite")
@@ -767,6 +792,10 @@ mod tests {
         assert_eq!(draft.repeat, RepeatChoice::Never);
         assert_eq!(draft.project_id, None);
         assert!(has_label(cx, "Title") && has_label(cx, "Due date"));
+        assert!(
+            !has_label(cx, "Done"),
+            "only a task being edited can be done"
+        );
 
         cx.update_window(handle, |_, window, cx| {
             view.update(cx, |view, cx| view.set_options(&options(), window, cx));
@@ -954,6 +983,7 @@ mod tests {
             label_ids: vec![5],
             project_id: Some(1),
             favorite: true,
+            done: false,
         };
         let has_label = |cx: &mut TestAppContext, label: &str| {
             cx.update_window(handle, |_, window, cx| {
@@ -989,6 +1019,7 @@ mod tests {
             title.update(cx, |title, cx| title.set_value("Pay the rent", window, cx));
             window.render_frame(cx);
             window.click("new-reminder-favorite", cx);
+            window.click("edit-task-done", cx);
         })
         .unwrap();
         cx.run_until_parked();
@@ -1005,6 +1036,7 @@ mod tests {
         assert_eq!(draft.title, "Pay the rent");
         assert_eq!(draft.repeat, three_days);
         assert!(!draft.favorite, "the switch took it out of the favourites");
+        assert!(draft.done, "the switch marked it done");
     }
 
     #[gpui_kit::test]

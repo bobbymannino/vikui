@@ -105,6 +105,8 @@ pub struct Draft {
     pub project_id: Option<i64>,
     /// In the signed-in user's favourites.
     pub favorite: bool,
+    /// Only an edit saves this; a new reminder is never done.
+    pub done: bool,
 }
 
 impl Draft {
@@ -122,6 +124,7 @@ impl Draft {
             label_ids: Vec::new(),
             project_id,
             favorite: false,
+            done: false,
         }
     }
 
@@ -144,6 +147,7 @@ impl Draft {
             label_ids: task.labels.iter().map(|label| label.id).collect(),
             project_id: Some(task.project_id),
             favorite: task.is_favorite,
+            done: task.done,
         }
     }
 
@@ -230,6 +234,7 @@ impl Edit {
             },
             project_id: (Some(project_id) != old.project_id).then_some(project_id),
             is_favorite: (edited.favorite != old.favorite).then_some(edited.favorite),
+            done: (edited.done != old.done).then_some(edited.done),
             add_label_ids: edited
                 .label_ids
                 .iter()
@@ -645,6 +650,29 @@ mod tests {
             edit.update(&blank, &TimeZone::UTC),
             Err(Invalid::MissingTitle)
         );
+    }
+
+    #[test]
+    fn marks_a_task_done_or_not_done() {
+        for done in [false, true] {
+            let task = Task {
+                done,
+                ..saved_task()
+            };
+            let edit = Edit::new(&task, &TimeZone::UTC);
+            assert_eq!(edit.original.done, done);
+            let toggled = Draft {
+                done: !done,
+                ..edit.original.clone()
+            };
+            assert_eq!(
+                edit.update(&toggled, &TimeZone::UTC),
+                Ok(TaskUpdate {
+                    done: Some(!done),
+                    ..TaskUpdate::default()
+                })
+            );
+        }
     }
 
     #[test]

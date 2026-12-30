@@ -29,6 +29,9 @@ pub struct TaskUpdate {
     pub project_id: Option<i64>,
     /// Stars the task for the signed-in user, or unstars it.
     pub is_favorite: Option<bool>,
+    /// Marks the task done, or not done. Saved after everything else, on its own; see
+    /// [`crate::Client::update_task`].
+    pub done: Option<bool>,
     pub add_label_ids: Vec<i64>,
     pub remove_label_ids: Vec<i64>,
 }
@@ -40,11 +43,13 @@ impl TaskUpdate {
         *self == Self::default()
     }
 
-    /// Whether any field other than the labels changes.
+    /// Whether any field other than the labels and `done`, which are saved separately,
+    /// changes.
     pub(crate) fn changes_fields(&self) -> bool {
         Self {
             add_label_ids: Vec::new(),
             remove_label_ids: Vec::new(),
+            done: None,
             ..self.clone()
         } != Self::default()
     }
@@ -83,6 +88,7 @@ impl TaskUpdate {
         if let Some(is_favorite) = self.is_favorite {
             set("is_favorite", is_favorite.into());
         }
+        // `done` is saved separately, after these; the task keeps the one it has here.
         // Labels are changed through their own endpoints; don't send a stale list.
         fields.remove("labels");
     }
@@ -130,6 +136,7 @@ mod tests {
             })),
             project_id: Some(2),
             is_favorite: Some(true),
+            done: Some(true),
             ..TaskUpdate::default()
         }
         .apply(&mut body);
@@ -145,6 +152,7 @@ mod tests {
         assert_eq!(body["description"], "<p>Flat 2</p>");
         assert_eq!(body["due_date"], "2026-12-01T09:00:00Z");
         assert_eq!(body["percent_done"], 0.5);
+        assert_eq!(body["done"], false, "saved separately, after these");
         assert_eq!(body["reminders"], json!([{"relative_to": "due_date"}]));
         assert!(body.get("labels").is_none());
     }
@@ -173,5 +181,10 @@ mod tests {
             ..TaskUpdate::default()
         };
         assert!(!labels_only.is_empty() && !labels_only.changes_fields());
+        let done_only = TaskUpdate {
+            done: Some(true),
+            ..TaskUpdate::default()
+        };
+        assert!(!done_only.is_empty() && !done_only.changes_fields());
     }
 }

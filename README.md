@@ -124,6 +124,9 @@ Create labels and change their name or colour in the labels window: choose **Ope
 Labels Window** from the **Window** menu. Vikunja lets only a label's creator change it,
 so a label shared with you through a task can't be saved.
 
+Mark a task done or not done: press `T` with it selected, right-click it, or turn
+**Done** on or off while editing it and save.
+
 Star the tasks you care about most: right-click a reminder and choose **Add to
 favorites**, press `S` with it selected, click the star in its details, or turn on
 **Favorite** while editing it. Favourite tasks show a star after their title in the
